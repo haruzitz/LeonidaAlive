@@ -17,7 +17,7 @@ O **Leonida Alive** foi projetado com **política estrita de ZERO vozes robótic
 
 | Motor | Tipo | Qualidade & Emoção | Suporte PT-BR | Clonagem `.wav` (Zero-Shot) | Custo / Hardware | Projeto GitHub / Referência |
 |---|---|---|---|---|---|---|
-| **Gemini TTS** (`gemini-2.5-flash-preview-tts`) | Cloud | ★★★★★ Excelente; aceita direção de tom, sotaque e emoção por linha | Nativo excelente | Não (via prompt de estilo + 30+ vozes) | Cota gratuita no Google AI Studio + multi-chaves | Google AI Studio API |
+| **Gemini TTS** (`gemini-3.8-flash-tts` / fallback `gemini-2.5-flash-preview-tts`) | Cloud | ★★★★★ Excelente; aceita direção de tom, sotaque e emoção por linha | Nativo excelente | Não (via prompt de estilo + 30+ vozes) | Cota gratuita no Google AI Studio (`AIza*` e `AQ.*`) + multi-chaves | Google AI Studio API |
 | **Chatterbox TTS** *(Resemble AI)* | **Open-Source (MIT)** | ★★★★★ Rival direto do ElevenLabs, controle de emoção/exagero | Muito bom (multilíngue `Chatterbox-Multilingual`) | **Sim (5–10s de `.wav`)** | Grátis local; ~4–6 GB VRAM (ou API `chatterbox-tts-api`) | `resemble-ai/chatterbox` |
 | **Qwen3-TTS** *(Alibaba)* | **Open-Source (Apache 2.0)** | ★★★★★ Ultra-natural, prosódia e streaming de baixa latência | Excelente (multilíngue incluindo PT) | **Sim (3s de `.wav`)** + Voice Design por texto | Grátis local; 0.6B/1.7B (~2–6 GB VRAM) | `QwenLM/Qwen3-TTS` |
 | **F5-TTS** | **Open-Source (MIT)** | ★★★★★ Flow-matching extremamente natural e expressivo | Muito bom (checkpoints PT-BR comunitários) | **Sim (5–15s de `.wav`)** | Grátis local; ~4–6 GB VRAM | `SWivid/F5-TTS` |
@@ -51,10 +51,10 @@ Para **clonagem de voz customizada**, basta colocar arquivos `.wav` de 6–15 se
 
 ## 4. Comparativo de LLMs e Roteamento por Papel (Role Routing)
 
-| Provedor | Modelos Recomendados | Papel Ideal | Multi-Chaves & Cooldown |
+| Provedor | Modelos Recomendados (2026) | Papel Ideal | Multi-Chaves & Cooldown |
 |---|---|---|---|
-| **Google AI Studio (Gemini)** | `gemini-2.5-flash-lite`, `gemini-2.5-flash` | Diálogo principal, resumos, social/news | Sim (Pool nativo + `Retry-After`) |
-| **Groq** | `llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `meta-llama/llama-4-scout-17b-16e-instruct` | STT + `fast_router` + `ambient_chatter` ultrarrápido | Sim (Pool + proteção `413 TPM`) |
+| **Google AI Studio (Gemini)** | `gemini-3.1-flash-lite` (`v1beta` nativo ou `v1beta/openai`) | Diálogo principal, resumos, social/news | Sim (Pool nativo + `AIza*` / `AQ.*` + Auto-Discovery) |
+| **Groq** | `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` | STT (`whisper-large-v3-turbo`) + `fast_router` + fallback rápido | Sim (Pool + proteção `413 TPM` + Auto-Discovery) |
 | **OpenRouter** | Diversos (`free` e pagos) | Fallback universal e modelos criativos | Sim |
 | **DeepSeek** | `deepseek-chat` | Diálogo rico e construção de bios/fofocas | Sim + *Reasoning Guard* |
 | **NVIDIA NIM** | `meta/llama-3.3-70b-instruct`, `qwen` | Alternativa gratuita com créditos NIM | Sim |

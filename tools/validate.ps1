@@ -37,6 +37,19 @@ foreach ($f in $LuauSourceFiles) {
     Write-Output ("  [OK <256KB] {0} ({1} bytes)" -f $f.Name, $f.Length)
 }
 
+# 1b. Check required vise-apps phone PNG icons
+foreach ($icon in @("la_social.png", "la_news.png", "la_contacts.png")) {
+    $iconPath = Join-Path $OurScripts ("media\" + $icon)
+    if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
+        throw "Icone PNG obrigatorio ausente: $iconPath"
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($iconPath)
+    if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x89 -or $bytes[1] -ne 0x50 -or $bytes[2] -ne 0x4E -or $bytes[3] -ne 0x47) {
+        throw "Icone PNG invalido: $iconPath"
+    }
+    Write-Output ("  [OK PNG] media/{0} ({1} bytes)" -f $icon, $bytes.Length)
+}
+
 # 2. Extract official VISE 0.7.1 validator assets
 if (-not (Test-Path -LiteralPath $CacheDir)) { New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null }
 if (Test-Path -LiteralPath $StageScripts) { Remove-Item -Recurse -Force -LiteralPath $StageScripts }

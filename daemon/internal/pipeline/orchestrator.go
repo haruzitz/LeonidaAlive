@@ -82,10 +82,12 @@ type Orchestrator struct {
 	prewarmedRel  string
 	prewarmHandle uint32
 
-	turnMu       sync.Mutex
-	activeCancel context.CancelFunc
-	speechSeq    atomic.Uint32
-	hudState     HUDState
+	turnMu        sync.Mutex
+	activeCancel  context.CancelFunc
+	ambientCancel context.CancelFunc
+	p0Busy        atomic.Bool
+	speechSeq     atomic.Uint32
+	hudState      HUDState
 }
 
 func NewOrchestrator(
@@ -170,7 +172,9 @@ func (o *Orchestrator) pushHUD(st HUDState) {
 // HandlePTTStart starts mic recording immediately, emits real-time VU meter at ~30Hz,
 // and pre-warms target NPC persona + voice assignment while the player is speaking.
 func (o *Orchestrator) HandlePTTStart(targetOverride *WorldNPCInfo) {
+	o.p0Busy.Store(true)
 	o.CancelActive()
+	o.p0Busy.Store(true)
 	cfg := o.Config()
 
 	snap := o.LatestWorld()
@@ -214,6 +218,7 @@ func (o *Orchestrator) HandlePTTStart(targetOverride *WorldNPCInfo) {
 		})
 	})
 	if err != nil {
+		o.p0Busy.Store(false)
 		o.pushHUD(HUDState{
 			Phase:      "error",
 			TargetName: targetName,
@@ -226,10 +231,12 @@ func (o *Orchestrator) HandlePTTStart(targetOverride *WorldNPCInfo) {
 func (o *Orchestrator) HandlePTTStop() {
 	cfg := o.Config()
 	if !o.mic.IsRecording() {
+		o.p0Busy.Store(false)
 		return
 	}
 	wavBytes, dur, err := o.mic.Stop()
 	if err != nil || dur < 0.15 {
+		o.p0Busy.Store(false)
 		o.pushHUD(HUDState{Phase: "idle"})
 		return
 	}
@@ -250,6 +257,7 @@ func (o *Orchestrator) HandlePTTStop() {
 
 	sttRes, err := o.sttRouter.Transcribe(ctx, wavBytes, cfg.Language)
 	if err != nil {
+		o.p0Busy.Store(false)
 		o.pushHUD(HUDState{
 			Phase:      "error",
 			TargetName: targetName,
@@ -277,6 +285,7 @@ func (o *Orchestrator) HandleTextChat(text string, targetNPCID string) {
 		return
 	}
 	o.CancelActive()
+	o.p0Busy.Store(true)
 	o.turnMu.Lock()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	o.activeCancel = cancel
@@ -289,16 +298,158 @@ func (o *Orchestrator) HandleTextChat(text string, targetNPCID string) {
 }
 
 func (o *Orchestrator) CancelActive() {
+	o.p0Busy.Store(false)
 	o.turnMu.Lock()
 	if o.activeCancel != nil {
 		o.activeCancel()
 		o.activeCancel = nil
+	}
+	if o.ambientCancel != nil {
+		o.ambientCancel()
+		o.ambientCancel = nil
 	}
 	o.turnMu.Unlock()
 	if o.mic.IsRecording() {
 		_, _, _ = o.mic.Stop()
 	}
 	o.pushHUD(HUDState{Phase: "idle"})
+}
+
+// IsBusyForAmbient returns true whenever P0 player interaction (PTT, transcribing, thinking, speaking) is active.
+func (o *Orchestrator) IsBusyForAmbient() bool {
+	if o.p0Busy.Load() || o.mic.IsRecording() {
+		return true
+	}
+	ph := o.CurrentHUD().Phase
+	return ph != "idle" && ph != "ambient"
+}
+
+// BeginAmbientSession creates a P2 cancellable context that is preempted in 0ms if the player presses PTT.
+func (o *Orchestrator) BeginAmbientSession(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(parent, 28*time.Second)
+	o.turnMu.Lock()
+	if o.ambientCancel != nil {
+		o.ambientCancel()
+	}
+	o.ambientCancel = cancel
+	o.turnMu.Unlock()
+	return ctx, cancel
+}
+
+// EnsureWorldNPC materializes a nearby scanned pedestrian into SQLite with a persistent voice profile.
+func (o *Orchestrator) EnsureWorldNPC(info WorldNPCInfo, zone string) memory.NPC {
+	sig := info.Signature
+	if sig == "" {
+		sig = fmt.Sprintf("ped_%d", info.Handle)
+	}
+	if existing, err := o.store.GetNPC(sig); err == nil {
+		_, _ = o.voiceMgr.EnsureVoiceForNPC(&existing)
+		return existing
+	}
+	name := info.Name
+	if name == "" {
+		name = generateLocalName(sig, info.Gender)
+	}
+	gender := info.Gender
+	if gender == "" {
+		gender = "male"
+	}
+	age := info.AgeBracket
+	if age == "" {
+		age = "adult"
+	}
+	npc, _ := o.store.UpsertNPC(memory.NPC{
+		ID:             "npc_" + sanitizeID(sig),
+		SignatureHash:  sig,
+		Name:           name,
+		Gender:         gender,
+		AgeBracket:     age,
+		AccentRegion:   "Leonida PT-BR",
+		Occupation:     pickOccupation(sig),
+		Bio:            "Morador de Leonida visto em " + zone,
+		CurrentMood:    "neutro",
+		LastZone:       zone,
+		LastCoordsJSON: fmt.Sprintf(`{"x":%.2f,"y":%.2f,"z":%.2f}`, info.X, info.Y, info.Z),
+	})
+	if npc.ID != "" {
+		_, _ = o.voiceMgr.EnsureVoiceForNPC(&npc)
+	}
+	return npc
+}
+
+// SpeakAmbientLine synthesizes and streams one P2 NPC-to-NPC line in 3D from speakerHandle, waiting for real playback duration.
+func (o *Orchestrator) SpeakAmbientLine(ctx context.Context, speakerHandle uint32, speaker memory.NPC, listenerName, line string, cancelPrev bool) error {
+	line = strings.TrimSpace(line)
+	if line == "" || o.p0Busy.Load() || ctx.Err() != nil {
+		return context.Canceled
+	}
+	vp, err := o.voiceMgr.EnsureVoiceForNPC(&speaker)
+	if err != nil {
+		return err
+	}
+	res, err := o.voiceMgr.SynthesizeForVoice(ctx, vp, line, speaker.CurrentMood)
+	if err != nil {
+		return err
+	}
+	if o.p0Busy.Load() || ctx.Err() != nil {
+		return context.Canceled
+	}
+
+	o.pushHUD(HUDState{
+		Phase:      "ambient",
+		TargetName: fmt.Sprintf("%s -> %s", speaker.Name, listenerName),
+		TargetID:   speaker.ID,
+		Subtitle:   line,
+		Mood:       speaker.CurrentMood,
+		Provider:   res.ProviderID,
+		LatencyMs:  res.LatencyMs,
+	})
+
+	speechID := o.speechSeq.Add(1)
+	var seq uint32
+	flags := uint16(0)
+	if cancelPrev {
+		flags |= ipc.AudioFlagCancelPrevious
+	}
+	emotionID := ipc.EmotionToID(speaker.CurrentMood)
+	const chunkBytes = 4800
+	for off := 0; off < len(res.PCM24kMono); off += chunkBytes {
+		if o.p0Busy.Load() || ctx.Err() != nil {
+			return context.Canceled
+		}
+		end := off + chunkBytes
+		if end > len(res.PCM24kMono) {
+			end = len(res.PCM24kMono)
+		}
+		if o.emitAudio != nil {
+			o.emitAudio(speechID, speakerHandle, seq, flags, emotionID, res.PCM24kMono[off:end])
+		}
+		flags = 0
+		seq++
+	}
+	if o.emitAudio != nil && seq > 0 {
+		o.emitAudio(speechID, speakerHandle, seq, ipc.AudioFlagEOF, emotionID, nil)
+	}
+
+	// Wait for exact 24kHz 16-bit mono PCM playback duration (+220ms conversational breath)
+	playMs := int64(len(res.PCM24kMono)) * 1000 / (24000 * 2)
+	if playMs < 400 {
+		playMs = 400
+	}
+	timer := time.NewTimer(time.Duration(playMs+220) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (o *Orchestrator) FinishAmbientHUD() {
+	if o.CurrentHUD().Phase == "ambient" && !o.p0Busy.Load() {
+		o.pushHUD(HUDState{Phase: "idle"})
+	}
 }
 
 func (o *Orchestrator) prewarmTarget(target *WorldNPCInfo, zone string) {
@@ -539,6 +690,7 @@ func (o *Orchestrator) runDialogueTurn(ctx context.Context, playerText string, e
 	}
 
 	// Persist conversation + memory + relationship asynchronously (0ms impact on audio)
+	o.p0Busy.Store(false)
 	go o.postTurnMemory(npc, playerText, cleanReply, mood, tags.Action, tags.Thought, snap.PlayerZone, time.Since(tTurn0).Milliseconds(), activeProvider)
 
 	// Return HUD to idle after subtitle grace window

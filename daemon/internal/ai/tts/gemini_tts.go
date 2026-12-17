@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,9 +25,36 @@ func (c *GeminiTTSClient) Synthesize(ctx context.Context, baseURL, apiKey, model
 	if baseURL == "" {
 		baseURL = "https://generativelanguage.googleapis.com/v1beta"
 	}
-	if model == "" {
-		model = "gemini-2.5-flash-preview-tts"
+	// Strip /openai suffix if user configured Gemini chat base_url with /openai
+	nativeBase := strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/openai")
+
+	primary := strings.TrimPrefix(model, "models/")
+	if primary == "" || !strings.Contains(primary, "tts") {
+		primary = "gemini-3.8-flash-tts"
 	}
+	modelsToTry := []string{primary}
+	if primary != "gemini-2.5-flash-preview-tts" {
+		modelsToTry = append(modelsToTry, "gemini-2.5-flash-preview-tts")
+	}
+
+	var lastErr error
+	for _, m := range modelsToTry {
+		pcm, err := c.synthesizeWithModel(ctx, nativeBase, apiKey, m, req)
+		if err == nil && len(pcm) > 0 {
+			return pcm, nil
+		}
+		lastErr = err
+		var pe *ProviderError
+		if errors.As(err, &pe) && (pe.StatusCode == 404 || pe.StatusCode == 400) {
+			// Model name not enabled on this tier -> try fallback Gemini TTS model
+			continue
+		}
+		break
+	}
+	return nil, lastErr
+}
+
+func (c *GeminiTTSClient) synthesizeWithModel(ctx context.Context, nativeBase, apiKey, model string, req SynthRequest) ([]byte, error) {
 	voiceName := req.VoiceID
 	if voiceName == "" {
 		voiceName = "Puck"
@@ -56,12 +84,21 @@ func (c *GeminiTTSClient) Synthesize(ctx context.Context, baseURL, apiKey, model
 	}
 
 	payload, _ := json.Marshal(body)
-	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", strings.TrimRight(baseURL, "/"), model, apiKey)
+	endpoint := fmt.Sprintf("%s/models/%s:generateContent", nativeBase, model)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	k := strings.TrimSpace(apiKey)
+	if k != "" {
+		if strings.HasPrefix(k, "AQ.") || strings.HasPrefix(k, "ya29.") {
+			httpReq.Header.Set("Authorization", "Bearer "+k)
+			httpReq.Header.Set("x-goog-api-key", k)
+		} else {
+			httpReq.Header.Set("x-goog-api-key", k)
+		}
+	}
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -71,7 +108,7 @@ func (c *GeminiTTSClient) Synthesize(ctx context.Context, baseURL, apiKey, model
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
 	if resp.StatusCode >= 400 {
-		return nil, &ProviderError{StatusCode: resp.StatusCode, Headers: resp.Header, Message: fmt.Sprintf("Gemini TTS HTTP %d: %s", resp.StatusCode, string(raw))}
+		return nil, &ProviderError{StatusCode: resp.StatusCode, Headers: resp.Header, Message: fmt.Sprintf("Gemini TTS (%s) HTTP %d: %s", model, resp.StatusCode, string(raw))}
 	}
 
 	var parsed struct {
@@ -101,7 +138,6 @@ func (c *GeminiTTSClient) Synthesize(ctx context.Context, baseURL, apiKey, model
 			if strings.Contains(strings.ToLower(part.InlineData.MimeType), "wav") || (len(audioBytes) > 4 && string(audioBytes[:4]) == "RIFF") {
 				return ParseWAVToPCM24kMono(audioBytes)
 			}
-			// Gemini returns audio/L16;rate=24000 raw PCM little-endian by default
 			return audioBytes, nil
 		}
 	}

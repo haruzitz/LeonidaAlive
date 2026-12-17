@@ -10,7 +10,7 @@
     "ptt_thinking": "NPC pensando...",
     "ptt_speaking": "Falando...",
     "ptt_error": "Erro na IA (fallback ativo)",
-    "ptt_idle": "Pronto (Segure Numpad 0 para falar)",
+    "ptt_idle": "Pronto (Segure Numpad 2 para falar)",
     "target_none": "Nenhum NPC próximo",
     "target_prefix": "Alvo",
     "latency_ms": "ms",

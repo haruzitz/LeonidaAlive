@@ -294,11 +294,11 @@ func seedDefaults(db *sql.DB) error {
 		id, name, kind, url, model string
 		reqKey, prio               int
 	}{
-		{"gemini", "Google AI Studio (Gemini)", "llm_tts", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", 1, 1},
-		{"groq", "Groq Cloud", "llm_stt", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", 1, 2},
-		{"openrouter", "OpenRouter", "llm", "https://openrouter.ai/api/v1", "google/gemini-2.0-flash-001", 1, 3},
+		{"gemini", "Google AI Studio (Gemini)", "llm_tts", "https://generativelanguage.googleapis.com/v1beta", "gemini-3.1-flash-lite", 1, 1},
+		{"groq", "Groq Cloud", "llm_stt", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", 1, 2},
+		{"openrouter", "OpenRouter", "llm", "https://openrouter.ai/api/v1", "google/gemini-3.1-flash-lite", 1, 3},
 		{"deepseek", "DeepSeek", "llm", "https://api.deepseek.com/v1", "deepseek-chat", 1, 4},
-		{"nvidia_nim", "NVIDIA NIM", "llm", "https://integrate.api.nvidia.com/v1", "meta/llama-3.3-70b-instruct", 1, 5},
+		{"nvidia_nim", "NVIDIA NIM", "llm", "https://integrate.api.nvidia.com/v1", "qwen/qwen3.8-27b", 1, 5},
 		{"openai", "OpenAI", "llm_stt_tts", "https://api.openai.com/v1", "gpt-4.1-mini", 1, 6},
 		{"ollama", "Ollama (Local)", "llm", "http://127.0.0.1:11434/v1", "qwen3:8b", 0, 20},
 		{"lmstudio", "LM Studio (Local)", "llm", "http://127.0.0.1:1234/v1", "local-model", 0, 21},
@@ -325,12 +325,12 @@ func seedDefaults(db *sql.DB) error {
 
 	routes := []struct{ role, pProv, pMod, fProv, fMod string }{
 		{"stt", "groq", "whisper-large-v3-turbo", "openai", "whisper-1"},
-		{"fast_router", "groq", "llama-3.1-8b-instant", "gemini", "gemini-2.5-flash-lite"},
-		{"ambient_chatter", "gemini", "gemini-2.5-flash-lite", "groq", "llama-3.1-8b-instant"},
-		{"main_dialogue", "gemini", "gemini-2.5-flash", "groq", "llama-3.3-70b-versatile"},
-		{"memory_summarizer", "gemini", "gemini-2.5-flash-lite", "openrouter", "google/gemini-2.0-flash-001"},
-		{"world_social_news", "gemini", "gemini-2.5-flash-lite", "groq", "llama-3.1-8b-instant"},
-		{"tts_primary", "gemini", "gemini-2.5-flash-preview-tts", "edge_tts", "pt-BR-AntonioNeural"},
+		{"fast_router", "groq", "openai/gpt-oss-20b", "gemini", "gemini-3.1-flash-lite"},
+		{"ambient_chatter", "gemini", "gemini-3.1-flash-lite", "groq", "openai/gpt-oss-20b"},
+		{"main_dialogue", "gemini", "gemini-3.1-flash-lite", "groq", "qwen/qwen3.8-27b"},
+		{"memory_summarizer", "gemini", "gemini-3.1-flash-lite", "groq", "openai/gpt-oss-20b"},
+		{"world_social_news", "gemini", "gemini-3.1-flash-lite", "groq", "openai/gpt-oss-20b"},
+		{"tts_primary", "gemini", "gemini-3.8-flash-tts", "edge_tts", "pt-BR-AntonioNeural"},
 		{"tts_fallback", "edge_tts", "pt-BR-AntonioNeural", "kokoro", "pm_alex"},
 	}
 	for _, r := range routes {
@@ -338,6 +338,22 @@ func seedDefaults(db *sql.DB) error {
 			r.role, r.pProv, r.pMod, r.fProv, r.fMod); err != nil {
 			return err
 		}
+	}
+
+	// Clean migration of retired 2025 model IDs in existing v1.0.0 databases
+	legacyMigrations := []string{
+		`UPDATE api_providers SET default_model='gemini-3.1-flash-lite' WHERE id='gemini' AND default_model IN ('gemini-2.5-flash','gemini-2.5-flash-lite');`,
+		`UPDATE api_providers SET default_model='openai/gpt-oss-20b' WHERE id='groq' AND default_model IN ('llama-3.3-70b-versatile','llama-3.1-8b-instant');`,
+		`UPDATE role_routing SET primary_model='gemini-3.1-flash-lite' WHERE primary_provider='gemini' AND primary_model IN ('gemini-2.5-flash','gemini-2.5-flash-lite');`,
+		`UPDATE role_routing SET fallback_model='gemini-3.1-flash-lite' WHERE fallback_provider='gemini' AND fallback_model IN ('gemini-2.5-flash','gemini-2.5-flash-lite');`,
+		`UPDATE role_routing SET primary_model='gemini-3.8-flash-tts' WHERE role='tts_primary' AND primary_provider='gemini' AND primary_model='gemini-2.5-flash-preview-tts';`,
+		`UPDATE role_routing SET primary_model='openai/gpt-oss-20b' WHERE primary_provider='groq' AND primary_model='llama-3.1-8b-instant';`,
+		`UPDATE role_routing SET fallback_model='openai/gpt-oss-20b' WHERE fallback_provider='groq' AND fallback_model='llama-3.1-8b-instant';`,
+		`UPDATE role_routing SET primary_model='qwen/qwen3.8-27b' WHERE primary_provider='groq' AND primary_model='llama-3.3-70b-versatile';`,
+		`UPDATE role_routing SET fallback_model='qwen/qwen3.8-27b' WHERE fallback_provider='groq' AND fallback_model='llama-3.3-70b-versatile';`,
+	}
+	for _, q := range legacyMigrations {
+		_, _ = db.Exec(q)
 	}
 
 	// Neural/Cloud/Open-source PT-BR voices ONLY (zero Windows SAPI!)

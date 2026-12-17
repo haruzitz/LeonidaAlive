@@ -1,12 +1,17 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Autentica no GitHub (se necessario), cria o repositorio haruzitz/LeonidaAlive,
-    envia a branch main, a tag v1.0.0 e publica o Release ZIP + SHA256SUMS.txt.
+    Autentica no GitHub (se necessario), cria/atualiza o repositorio haruzitz/LeonidaAlive,
+    envia a branch main, a tag v<version> do mod.json e publica o Release ZIP + SHA256SUMS.txt.
 #>
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Push-Location $Root
+
+$ModJson = Get-Content -LiteralPath (Join-Path $Root "mod.json") -Raw | ConvertFrom-Json
+$Ver = $ModJson.version
+if (-not $Ver) { $Ver = "1.1.0" }
+$Tag = "v$Ver"
 
 function Test-GhCommand {
     param(
@@ -64,19 +69,19 @@ try {
     Write-Output "Enviando branch main para origin..."
     Invoke-NativeChecked -Exe "git" -CmdArgs @("push", "-u", "origin", "main") -Label "git push main"
 
-    Write-Output "Enviando tag v1.0.0..."
-    Invoke-NativeChecked -Exe "git" -CmdArgs @("push", "origin", "v1.0.0") -Label "git push tag v1.0.0"
+    Write-Output "Enviando tag $Tag..."
+    Invoke-NativeChecked -Exe "git" -CmdArgs @("push", "origin", $Tag) -Label "git push tag $Tag"
 
-    $zip = Join-Path $Root "dist\LeonidaAlive-v1.0.0.zip"
+    $zip = Join-Path $Root "dist\LeonidaAlive-v$Ver.zip"
     $sums = Join-Path $Root "dist\SHA256SUMS.txt"
     if ((Test-Path -LiteralPath $zip) -and (Test-Path -LiteralPath $sums)) {
-        if (-not (Test-GhCommand -GhExe $gh.Source -GhArgs @("release", "view", "v1.0.0", "--repo", "haruzitz/LeonidaAlive"))) {
-            Write-Output "Publicando GitHub Release v1.0.0 com o pacote compilado..."
+        if (-not (Test-GhCommand -GhExe $gh.Source -GhArgs @("release", "view", $Tag, "--repo", "haruzitz/LeonidaAlive"))) {
+            Write-Output "Publicando GitHub Release $Tag com o pacote compilado..."
             Invoke-NativeChecked -Exe $gh.Source -CmdArgs @(
-                "release", "create", "v1.0.0", $zip, $sums,
+                "release", "create", $Tag, $zip, $sums,
                 "--repo", "haruzitz/LeonidaAlive",
-                "--title", "Leonida Alive v1.0.0",
-                "--notes", "Release inicial para GTA VI 1.0.2.1 (VISE 0.6+/0.7+ & ViceHook): LeonidaAlive.asi + leonida-daemon.exe (Go) + scripts Luau (< 256 KB) + Dashboard :8787."
+                "--title", "Leonida Alive $Tag",
+                "--notes", "Leonida Alive $Tag para GTA VI 1.0.2.1 (VISE 0.6+/0.7+ & ViceHook): scanner multi-NPC ITEMSETS, conversas NPC-NPC com voz 3D real, lip-sync frame-synced, acoes completas, modelos 2026 com auto-descoberta, chat texto in-game e icones PNG para vise-apps."
             ) -Label "gh release create"
         }
     }

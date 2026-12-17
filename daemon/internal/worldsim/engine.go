@@ -23,10 +23,11 @@ type Engine struct {
 	llmRouter *llm.Router
 	orch      *pipeline.Orchestrator
 
-	mu         sync.Mutex
-	onPhone    func(kind string, payload any)
-	onWorldSim func(summary map[string]any)
-	onAction   func(npcHandle uint32, npcID, action, mood string)
+	mu             sync.Mutex
+	onPhone        func(kind string, payload any)
+	onWorldSim     func(summary map[string]any)
+	onAction       func(npcHandle uint32, npcID, action, mood string)
+	onActionTarget func(npcHandle, targetHandle uint32, npcID, action, mood string)
 }
 
 func NewEngine(store *memory.Store, p *pool.Pool, llmR *llm.Router, orch *pipeline.Orchestrator) *Engine {
@@ -47,6 +48,12 @@ func (e *Engine) SetCallbacks(
 	e.onPhone = onPhone
 	e.onWorldSim = onWorldSim
 	e.onAction = onAction
+	e.mu.Unlock()
+}
+
+func (e *Engine) SetTargetActionCallback(fn func(npcHandle, targetHandle uint32, npcID, action, mood string)) {
+	e.mu.Lock()
+	e.onActionTarget = fn
 	e.mu.Unlock()
 }
 
@@ -231,24 +238,69 @@ func (e *Engine) HandlePlayerSMS(ctx context.Context, npcID, body string) (memor
 }
 
 func (e *Engine) runAmbientChatter(ctx context.Context) {
-	npcs, err := e.store.ListNPCs(8)
-	if err != nil || len(npcs) < 2 {
+	if e.orch.IsBusyForAmbient() {
 		return
 	}
-	a := npcs[0]
-	b := npcs[1]
 	snap := e.orch.LatestWorld()
 	zone := snap.PlayerZone
 	if zone == "" {
-		zone = a.LastZone
+		zone = "Vice Beach"
 	}
-	prompt := fmt.Sprintf("Gere um micro-diálogo de 2 falas curtas em PT-BR entre %s (%s) e %s (%s) na rua em %s (clima %s). Retorne JSON: {\"fala_a\":\"...\",\"fala_b\":\"...\"}.",
-		a.Name, a.Occupation, b.Name, b.Occupation, zone, snap.Weather)
+
+	var a, b memory.NPC
+	var handleA, handleB uint32
+	hasLivePair := false
+
+	// Pick 2 real nearby human NPCs on foot close to each other (<= 14m apart) and within 24m of player
+	bestDist2 := 1e9
+	for i := 0; i < len(snap.NearbyNPCs); i++ {
+		w1 := snap.NearbyNPCs[i]
+		if w1.InVehicle || w1.Distance > 24.0 {
+			continue
+		}
+		for j := i + 1; j < len(snap.NearbyNPCs); j++ {
+			w2 := snap.NearbyNPCs[j]
+			if w2.InVehicle || w2.Distance > 24.0 || w2.Handle == w1.Handle {
+				continue
+			}
+			dx := w1.X - w2.X
+			dy := w1.Y - w2.Y
+			d2 := dx*dx + dy*dy
+			if d2 <= 196.0 && d2 < bestDist2 {
+				bestDist2 = d2
+				a = e.orch.EnsureWorldNPC(w1, zone)
+				b = e.orch.EnsureWorldNPC(w2, zone)
+				handleA = w1.Handle
+				handleB = w2.Handle
+				hasLivePair = (handleA != 0 && handleB != 0)
+			}
+		}
+	}
+
+	if !hasLivePair {
+		npcs, err := e.store.ListNPCs(8)
+		if err != nil || len(npcs) < 2 {
+			return
+		}
+		a = npcs[0]
+		b = npcs[1]
+		if snap.PlayerZone == "" && a.LastZone != "" {
+			zone = a.LastZone
+		}
+	}
+
+	gossipHint := ""
+	if gs, err := e.store.ListGossipGraph(1); err == nil && len(gs) > 0 {
+		gossipHint = " Rumor recente na cidade: " + gs[0].Summary + "."
+	}
+
+	prompt := fmt.Sprintf("Gere um diálogo espontâneo de rua (2 falas naturais e curtas, 1 frase cada, em PT-BR) entre %s (%s) e %s (%s) em %s (clima %s, hora %s).%s Retorne APENAS JSON: {\"fala_a\":\"...\",\"fala_b\":\"...\"}.",
+		a.Name, a.Occupation, b.Name, b.Occupation, zone, snap.Weather, snap.GameTime, gossipHint)
 
 	res, err := e.llmRouter.CompleteRole(ctx, "ambient_chatter", []llm.Message{
-		{Role: "system", Content: "Responda apenas JSON válido e curto em português brasileiro."},
+		{Role: "system", Content: "Responda apenas JSON válido e natural em português brasileiro falado, sem markdown."},
 		{Role: "user", Content: prompt},
-	}, 0.85, 140)
+	}, 0.85, 160)
 	if err != nil {
 		return
 	}
@@ -258,10 +310,39 @@ func (e *Engine) runAmbientChatter(ctx context.Context) {
 	}
 	clean := strings.TrimSpace(res.Text)
 	clean = strings.TrimPrefix(clean, "```json")
+	clean = strings.TrimPrefix(clean, "```")
 	clean = strings.TrimSuffix(clean, "```")
-	if json.Unmarshal([]byte(strings.TrimSpace(clean)), &parsed) == nil && parsed.FalaA != "" {
-		_ = e.store.UpdateNPCState(a.ID, "neutro", parsed.FalaA, zone)
-		_ = e.store.UpdateNPCState(b.ID, "neutro", parsed.FalaB, zone)
+	if json.Unmarshal([]byte(strings.TrimSpace(clean)), &parsed) != nil || strings.TrimSpace(parsed.FalaA) == "" {
+		return
+	}
+
+	_ = e.store.UpdateNPCState(a.ID, "neutro", parsed.FalaA, zone)
+	_ = e.store.UpdateNPCState(b.ID, "neutro", parsed.FalaB, zone)
+
+	// Speak out loud in 3D spatial audio at P2 priority when both NPCs are physically nearby & ambient voice is enabled!
+	if !hasLivePair || !e.orch.Config().AmbientVoiceEnabled || e.orch.IsBusyForAmbient() {
+		return
+	}
+
+	p2Ctx, cancelP2 := e.orch.BeginAmbientSession(ctx)
+	defer func() {
+		cancelP2()
+		e.orch.FinishAmbientHUD()
+	}()
+
+	e.mu.Lock()
+	targetCb := e.onActionTarget
+	e.mu.Unlock()
+	if targetCb != nil {
+		targetCb(handleA, handleB, a.SignatureHash, "face_entity", "neutro")
+		targetCb(handleB, handleA, b.SignatureHash, "face_entity", "neutro")
+	}
+
+	if err := e.orch.SpeakAmbientLine(p2Ctx, handleA, a, b.Name, parsed.FalaA, true); err != nil {
+		return
+	}
+	if strings.TrimSpace(parsed.FalaB) != "" && !e.orch.IsBusyForAmbient() {
+		_ = e.orch.SpeakAmbientLine(p2Ctx, handleB, b, a.Name, parsed.FalaB, false)
 	}
 }
 
@@ -400,11 +481,13 @@ func (e *Engine) broadcastSnapshot() {
 	posts, _ := e.store.ListSocialPosts(10)
 	news, _ := e.store.ListNewsArticles(10)
 	gossip, _ := e.store.ListGossipGraph(8)
+	voices, _ := e.store.ListVoices()
 	cb(map[string]any{
 		"npcs":   npcs,
 		"posts":  posts,
 		"news":   news,
 		"gossip": gossip,
+		"voices": voices,
 	})
 }
 

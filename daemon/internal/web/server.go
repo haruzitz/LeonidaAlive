@@ -98,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/mic/test", s.handleMicTest)
 	mux.HandleFunc("/api/keys", s.handleKeys)
 	mux.HandleFunc("/api/keys/", s.handleKeyByID)
+	mux.HandleFunc("/api/providers/", s.handleProviderByID)
 	mux.HandleFunc("/api/routing", s.handleRouting)
 	mux.HandleFunc("/api/voices", s.handleVoices)
 	mux.HandleFunc("/api/voices/", s.handleVoiceByID)
@@ -258,6 +259,46 @@ func (s *Server) handleKeyByID(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodDelete {
 		if err := s.pool.DeleteKey(id); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		s.BroadcastWS("key_health", s.pool.Snapshot())
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	writeErr(w, 405, "method not allowed")
+}
+
+func (s *Server) handleProviderByID(w http.ResponseWriter, r *http.Request) {
+	trimmed := strings.TrimPrefix(r.URL.Path, "/api/providers/")
+	parts := strings.Split(strings.Trim(trimmed, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeErr(w, 400, "missing provider id")
+		return
+	}
+	provID := parts[0]
+	if len(parts) == 2 && parts[1] == "models" && r.Method == http.MethodGet {
+		ctx, cancel := context.WithTimeout(r.Context(), 14*time.Second)
+		defer cancel()
+		models, err := s.pool.DiscoverModels(ctx, provID)
+		if err != nil {
+			writeErr(w, 502, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"provider_id": provID, "models": models})
+		return
+	}
+	if len(parts) == 1 && r.Method == http.MethodPost {
+		var body struct {
+			BaseURL      string `json:"base_url"`
+			DefaultModel string `json:"default_model"`
+			Enabled      bool   `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := s.pool.UpdateProvider(provID, body.BaseURL, body.DefaultModel, body.Enabled); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

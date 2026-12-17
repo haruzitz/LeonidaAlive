@@ -1,16 +1,22 @@
 --!strict
 -- Shared reactive state synchronized with LeonidaAlive.asi via VISE Event Bus.
--- Preserves live feed/news/NPC state across hot-reloads via vise.hot.
+-- Preserves live feed/news/NPC/voice state across hot-reloads via vise.hot.
 
 export type SharedState = {
     lang: string,
     density: number,
+    ambient_voice: boolean,
     hud_open: boolean,
+    text_chat_open: boolean,
+    text_chat_target_name: string,
+    text_chat_target_id: string,
     active_tab: number,
     hud_phase: string,
     target_name: string,
     subtitle: string,
     keys: { any },
+    routes: { any },
+    voices: { any },
     npcs: { any },
     posts: { any },
     news: { any },
@@ -26,18 +32,34 @@ local state: SharedState = if type(restored) == "table"
     else {
         lang = "pt-BR",
         density = 45,
+        ambient_voice = true,
         hud_open = false,
+        text_chat_open = false,
+        text_chat_target_name = "Cidadão Próximo",
+        text_chat_target_id = "",
         active_tab = 1,
         hud_phase = "idle",
         target_name = "",
         subtitle = "",
         keys = {},
+        routes = {},
+        voices = {},
         npcs = {},
         posts = {},
         news = {},
         gossip = {},
         messages = {},
     }
+
+if state.ambient_voice == nil then
+    state.ambient_voice = true
+end
+if state.voices == nil then
+    state.voices = {}
+end
+if state.routes == nil then
+    state.routes = {}
+end
 
 vise.hot.keep(function()
     return state
@@ -63,6 +85,7 @@ function M.bind_events(on_phone_sync: ((kind: string, payload: any) -> ())?)
         if type(p) ~= "table" then return end
         if type(p.language) == "string" then state.lang = p.language end
         if type(p.city_life_density) == "number" then state.density = p.city_life_density end
+        if type(p.ambient_voice_enabled) == "boolean" then state.ambient_voice = p.ambient_voice_enabled end
     end))
     table.insert(tokens, vise.events.on("leonida_alive:hud_state", function(p: any)
         if type(p) ~= "table" then return end
@@ -71,9 +94,9 @@ function M.bind_events(on_phone_sync: ((kind: string, payload: any) -> ())?)
         if type(p.subtitle) == "string" then state.subtitle = p.subtitle end
     end))
     table.insert(tokens, vise.events.on("leonida_alive:key_health", function(p: any)
-        if type(p) == "table" and type(p.keys) == "table" then
-            state.keys = p.keys
-        end
+        if type(p) ~= "table" then return end
+        if type(p.keys) == "table" then state.keys = p.keys end
+        if type(p.routes) == "table" then state.routes = p.routes end
     end))
     table.insert(tokens, vise.events.on("leonida_alive:world_sim", function(p: any)
         if type(p) ~= "table" then return end
@@ -81,9 +104,32 @@ function M.bind_events(on_phone_sync: ((kind: string, payload: any) -> ())?)
         if type(p.posts) == "table" then state.posts = p.posts end
         if type(p.news) == "table" then state.news = p.news end
         if type(p.gossip) == "table" then state.gossip = p.gossip end
+        if type(p.voices) == "table" then state.voices = p.voices end
     end))
     table.insert(tokens, vise.events.on("leonida_alive:toggle_hud", function(_p: any)
         state.hud_open = not state.hud_open
+    end))
+    table.insert(tokens, vise.events.on("leonida_alive:toggle_text_chat", function(p: any)
+        if type(p) == "table" then
+            if type(p.open) == "boolean" then
+                state.text_chat_open = p.open
+            else
+                state.text_chat_open = not state.text_chat_open
+            end
+            if type(p.target_name) == "string" and p.target_name ~= "" then
+                state.text_chat_target_name = p.target_name
+            end
+            if type(p.target_id) == "string" then
+                state.text_chat_target_id = p.target_id
+            end
+        else
+            state.text_chat_open = not state.text_chat_open
+        end
+    end))
+    table.insert(tokens, vise.events.on("leonida_alive:text_input_state", function(p: any)
+        if type(p) == "table" and type(p.open) == "boolean" then
+            state.text_chat_open = p.open
+        end
     end))
     table.insert(tokens, vise.events.on("leonida_alive:phone_sync", function(p: any)
         if type(p) ~= "table" then return end

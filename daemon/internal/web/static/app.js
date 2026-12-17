@@ -82,10 +82,12 @@ function renderHUD(h) {
     metaEl.textContent = `${h.target_name}: "${h.transcript || ''}"`;
   } else if (h.phase === 'speaking') {
     metaEl.textContent = `${h.target_name} (${h.humor || h.mood || 'neutro'} • ${h.latency_ms || 0}ms): ${h.subtitle || ''}`;
+  } else if (h.phase === 'ambient') {
+    metaEl.textContent = `[Rua] ${h.target_name || 'NPCs'}: ${h.subtitle || ''}`;
   } else if (h.phase === 'error') {
     metaEl.textContent = h.error_text || 'Erro';
   } else {
-    metaEl.textContent = 'Segure Numpad 0 para falar';
+    metaEl.textContent = 'Segure Numpad 2 para falar';
   }
 }
 
@@ -108,6 +110,7 @@ async function loadAll() {
 function renderConfig(cfg, mics) {
   document.getElementById('densitySlider').value = cfg.city_life_density ?? 45;
   document.getElementById('densityVal').textContent = (cfg.city_life_density ?? 45) + '%';
+  document.getElementById('ambientVoiceChk').checked = cfg.ambient_voice_enabled !== false;
   document.getElementById('volSlider').value = Math.round((cfg.master_volume ?? 1) * 100);
   document.getElementById('volVal').textContent = Math.round((cfg.master_volume ?? 1) * 100) + '%';
   document.getElementById('langSelect').value = cfg.language || 'pt-BR';
@@ -122,6 +125,11 @@ function renderProvidersAndKeys() {
   provSel.innerHTML = (state.pool.providers || [])
     .filter(p => p.requires_key)
     .map(p => `<option value="${p.id}">${p.display_name}</option>`).join('');
+  const discSel = document.getElementById('discoverProvSel');
+  if (discSel) {
+    discSel.innerHTML = (state.pool.providers || [])
+      .map(p => `<option value="${p.id}">${p.display_name}</option>`).join('');
+  }
   renderKeys();
   renderRouting();
 }
@@ -166,9 +174,9 @@ function renderRouting() {
       ${routes.map(r => `<tr>
         <td><strong>${r.role}</strong></td>
         <td><select id="rp-${r.role}">${provOpts(r.primary_provider)}</select></td>
-        <td><input id="rm-${r.role}" value="${r.primary_model}" /></td>
+        <td><input list="discoveredModelsList" id="rm-${r.role}" value="${r.primary_model}" /></td>
         <td><select id="fp-${r.role}">${provOpts(r.fallback_provider)}</select></td>
-        <td><input id="fm-${r.role}" value="${r.fallback_model}" /></td>
+        <td><input list="discoveredModelsList" id="fm-${r.role}" value="${r.fallback_model}" /></td>
         <td><button class="btn-secondary" onclick="saveRoute('${r.role}')">Aplicar</button></td>
       </tr>`).join('')}
     </tbody>
@@ -455,11 +463,26 @@ document.getElementById('saveCfgBtn').addEventListener('click', async () => {
     method: 'POST',
     body: JSON.stringify({
       city_life_density: Number(document.getElementById('densitySlider').value),
+      ambient_voice_enabled: document.getElementById('ambientVoiceChk').checked,
       mic_device_id: Number(document.getElementById('micSelect').value),
       language: document.getElementById('langSelect').value,
       master_volume: Number(document.getElementById('volSlider').value) / 100,
     }),
   });
+});
+
+document.getElementById('discoverModelsBtn').addEventListener('click', async () => {
+  const provID = document.getElementById('discoverProvSel').value;
+  const st = document.getElementById('discoverStatus');
+  st.textContent = `Consultando modelos ao vivo em ${provID}...`;
+  try {
+    const res = await api(`/api/providers/${encodeURIComponent(provID)}/models`);
+    const models = res.models || [];
+    document.getElementById('discoveredModelsList').innerHTML = models.map(m => `<option value="${m}"></option>`).join('');
+    st.textContent = `${models.length} modelos detectados em ${provID}: ${models.slice(0, 8).join(', ')}${models.length > 8 ? '...' : ''}`;
+  } catch (e) {
+    st.textContent = `Falha ao detectar modelos (${provID}): ${e.message}`;
+  }
 });
 
 document.getElementById('testMicBtn').addEventListener('click', async () => {

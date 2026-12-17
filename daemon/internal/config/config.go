@@ -19,37 +19,39 @@ type KeybindConfig struct {
 
 // RuntimeConfig holds live-editable configuration synchronized with HUD & Dashboard.
 type RuntimeConfig struct {
-	Language          string        `json:"language"`
-	HTTPPort          int           `json:"http_port"`
-	AllowLAN          bool          `json:"allow_lan"`
-	CityLifeDensity   int           `json:"city_life_density"`   // 0..100 slider
-	AmbientIntervalMs int           `json:"ambient_interval_ms"` // Derived or overridden
-	MicDeviceID       int           `json:"mic_device_id"`       // -1 = default Windows mic
-	MasterVolume      float64       `json:"master_volume"`       // 0.0..2.0
-	MaxContextTokens  int           `json:"max_context_tokens"`  // 1200..4000
-	EnableLipSync     bool          `json:"enable_lipsync"`
-	EnableSpatial3D   bool          `json:"enable_spatial_3d"`
-	Keybinds          KeybindConfig `json:"keybinds"`
+	Language            string        `json:"language"`
+	HTTPPort            int           `json:"http_port"`
+	AllowLAN            bool          `json:"allow_lan"`
+	CityLifeDensity     int           `json:"city_life_density"`   // 0..100 slider
+	AmbientVoiceEnabled bool          `json:"ambient_voice_enabled"` // Speak NPC-NPC street conversations out loud in 3D
+	AmbientIntervalMs   int           `json:"ambient_interval_ms"` // Derived or overridden
+	MicDeviceID         int           `json:"mic_device_id"`       // -1 = default Windows mic
+	MasterVolume        float64       `json:"master_volume"`       // 0.0..2.0
+	MaxContextTokens    int           `json:"max_context_tokens"`  // 1200..4000
+	EnableLipSync       bool          `json:"enable_lipsync"`
+	EnableSpatial3D     bool          `json:"enable_spatial_3d"`
+	Keybinds            KeybindConfig `json:"keybinds"`
 }
 
-// DefaultConfig returns sensible PT-BR defaults with safe Numpad keybinds.
+// DefaultConfig returns sensible PT-BR defaults with conflict-free Numpad keybinds.
 func DefaultConfig() RuntimeConfig {
 	return RuntimeConfig{
-		Language:          "pt-BR",
-		HTTPPort:          8787,
-		AllowLAN:          false,
-		CityLifeDensity:   45,
-		AmbientIntervalMs: 22000,
-		MicDeviceID:       -1,
-		MasterVolume:      1.0,
-		MaxContextTokens:  2200,
-		EnableLipSync:     true,
-		EnableSpatial3D:   true,
+		Language:            "pt-BR",
+		HTTPPort:            8787,
+		AllowLAN:            false,
+		CityLifeDensity:     45,
+		AmbientVoiceEnabled: true,
+		AmbientIntervalMs:   22000,
+		MicDeviceID:         -1,
+		MasterVolume:        1.0,
+		MaxContextTokens:    2200,
+		EnableLipSync:       true,
+		EnableSpatial3D:     true,
 		Keybinds: KeybindConfig{
-			PTTKey:       0x60, // VK_NUMPAD0
-			HUDToggleKey: 0x6A, // VK_MULTIPLY (Numpad *)
-			TextChatKey:  0x6D, // VK_SUBTRACT (Numpad -)
-			CancelKey:    0x67, // VK_NUMPAD7
+			PTTKey:       0x62, // VK_NUMPAD2 (Numpad 2)
+			HUDToggleKey: 0x63, // VK_NUMPAD3 (Numpad 3)
+			TextChatKey:  0x6F, // VK_DIVIDE (Numpad /)
+			CancelKey:    0x6A, // VK_MULTIPLY (Numpad *)
 		},
 	}
 }

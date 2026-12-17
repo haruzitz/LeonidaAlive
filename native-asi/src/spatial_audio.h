@@ -2,6 +2,7 @@
 #include "lipsync.h"
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <vector>
 
@@ -16,10 +17,17 @@ struct Vec3 {
 struct SpatialMixParams {
     float left_gain = 1.0f;
     float right_gain = 1.0f;
-    float lowpass_alpha = 1.0f; // 1.0 = open, < 0.45 = muffled behind wall
+    float lowpass_alpha = 1.0f;
 };
 
-// Pure math helper (tested independently in unit tests)
+struct TimedLipSlice {
+    uint64_t start_sample = 0;
+    uint64_t end_sample = 0;
+    uint32_t npc_handle = 0;
+    uint16_t emotion_id = 0;
+    std::vector<int16_t> pcm;
+};
+
 SpatialMixParams compute_spatial_gains(
     const Vec3& listener,
     float listener_heading_deg,
@@ -29,7 +37,8 @@ SpatialMixParams compute_spatial_gains(
     bool spatial_enabled
 );
 
-// Low-latency WinMM stereo 24kHz PCM player with 3D panning, distance falloff, occlusion filter, and Lip-Sync feed.
+// Low-latency WinMM stereo 24kHz PCM player with 40ms sub-block slicing and
+// hardware-cursor (waveOutGetPosition) frame-accurate Lip-Sync synchronization.
 class SpatialAudioEngine {
 public:
     explicit SpatialAudioEngine(LipSyncAnalyzer& lipsync);
@@ -43,8 +52,10 @@ public:
     void set_spatial_enabled(bool enabled);
 
     void enqueue_pcm24k_mono(const int16_t* samples, size_t count, uint32_t npc_handle, uint16_t emotion_id, bool cancel_prev);
+    void tick_playback_lipsync(float dt_sec);
     void cancel_all();
     bool is_playing() const;
+    uint32_t active_speaker() const { return current_speaker_.load(std::memory_order_relaxed); }
 
 private:
     void drain_finished_locked();
@@ -59,7 +70,12 @@ private:
     std::atomic<float> master_vol_{1.0f};
     std::atomic<bool> spatial_enabled_{true};
     std::atomic<uint32_t> active_buffers_{0};
+    std::atomic<uint32_t> current_speaker_{0};
     float lp_prev_ = 0.0f;
+
+    uint64_t queued_samples_total_ = 0;
+    uint64_t last_applied_slice_start_ = UINT64_MAX;
+    std::deque<TimedLipSlice> lip_timeline_;
 };
 
 } // namespace leonida::audio

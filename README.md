@@ -10,11 +10,11 @@ Mod completo de **Mundo Vivo, Roleplay Social e NPCs com IA** para **GTA VI buil
 - **Mundo Vivo & Roleplay Completo:** conversas espontâneas NPC↔NPC, memórias persistentes, rotinas, relacionamentos (amizade/confiança/medo/romance), ações alinhadas no mundo, **LeonidaGram** (rede social), **Leonida News** (notícias dinâmicas), **Grafo de Fofocas** e integração nativa no celular via `vise.gameui.phone` (compatível com **vise-apps**).
 - **Compatibilidade Limpa:** nunca substitui `xinput1_4.dll` do VISE; teclas padrão fora de `F1–F12`; PT-BR nativo de primeira classe (`locales/pt-BR.json`).
 
-## Teclas Padrão (Totalmente Remapeáveis na HUD)
-- `Numpad 0` *(segurar)* — Push-to-Talk (falar com NPC alvo/próximo)
-- `Numpad *` — Abrir / Fechar HUD completa (4 abas)
-- `Numpad -` — Enviar mensagem de texto rápida para o NPC
-- `Numpad 7` — Interromper fala atual / cancelar ação
+## Teclas Padrão v1.1.0 (Totalmente Remapeáveis na HUD / Dashboard)
+- `Numpad 2` *(segurar)* — Push-to-Talk (falar com NPC alvo/próximo)
+- `Numpad 3` — Abrir / Fechar HUD completa (4 abas)
+- `Numpad /` — Abrir Chat por Texto Rápido in-game (`Enter` envia, `Esc` fecha)
+- `Numpad *` — Interromper fala atual / cancelar ação
 
 ## Dashboard Web (2º Monitor / Celular)
 Enquanto o mod estiver rodando (ou ao executar `leonida-daemon.exe` diretamente), acesse:
@@ -29,4 +29,4 @@ Enquanto o mod estiver rodando (ou ao executar `leonida-daemon.exe` diretamente)
 ```powershell
 .\tools\build.ps1
 ```
-Compila `LeonidaAlive.asi` (C++20 via Zig), `leonida-daemon.exe` (Go), executa testes unitários C++ e Go, valida todos os scripts `.luau` (< 256 KB) com o validador oficial do VISE 0.7.1 e empacota `dist/LeonidaAlive-v1.0.0.zip`.
+Compila `LeonidaAlive.asi` (C++20 via Zig), `leonida-daemon.exe` (Go), executa testes unitários C++ e Go, valida todos os scripts `.luau` (< 256 KB) com o validador oficial do VISE 0.7.1 e empacota `dist/LeonidaAlive-v1.1.0.zip`.

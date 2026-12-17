@@ -1,10 +1,18 @@
 --!strict
--- Leonida Alive Native Phone Integration via vise.gameui.phone (compatible with vise-apps).
--- Registers LeonidaGram, Leonida News, and AI Contacts without hardcoding icon slots.
--- Strictly < 256 KB.
+-- Leonida Alive v1.1.0 Native Phone Integration via vise.gameui.phone (compatible with vise-apps).
+-- Loads real 128x128 RGBA PNG app icons via picture_load (OberDriver pattern) and registers
+-- LeonidaGram, Leonida News, and Contatos IA without hardcoding grid slots. Strictly < 256 KB.
 
 local I18N = require("la_i18n")
 local State = require("la_state")
+
+local ICON_SOCIAL_PATH = "media/la_social.png"
+local ICON_NEWS_PATH = "media/la_news.png"
+local ICON_CONTACTS_PATH = "media/la_contacts.png"
+
+local social_icon_key: (string | number)? = nil
+local news_icon_key: (string | number)? = nil
+local contacts_icon_key: (string | number)? = nil
 
 local social_app_id: number? = nil
 local news_app_id: number? = nil
@@ -13,6 +21,17 @@ local active_page: string? = nil
 local active_page_kind: string = ""
 local retry_timer = 0.0
 local registered_contacts: { [string]: number } = {}
+
+local function ensure_icon(current: (string | number)?, rel_path: string, tex_name: string): (string | number)?
+    if current ~= nil then
+        return current
+    end
+    local ok, key, _err = pcall(vise.gameui.picture_load, rel_path, tex_name)
+    if ok and (type(key) == "string" or type(key) == "number") and key ~= 0 and key ~= "" then
+        return key
+    end
+    return nil
+end
 
 local function open_social_page()
     local st = State.get()
@@ -75,7 +94,7 @@ local function open_contacts_page()
         end
     end
     if #lines == 0 then
-        table.insert(lines, "Fale com cidadãos usando Numpad 0 para adicioná-los aqui.")
+        table.insert(lines, "Fale com cidadãos usando Numpad 2 para adicioná-los aqui.")
     end
     local h, _ = vise.gameui.page(I18N.t(st.lang, "app_contacts"), table.concat(lines, "\n"), { I18N.t(st.lang, "call_ally"), I18N.t(st.lang, "close") })
     if type(h) == "string" then
@@ -88,13 +107,13 @@ State.bind_events(function(kind: string, data: any)
     if not vise.gameui.available() then return end
     local st = State.get()
     if kind == "social_post" and type(data) == "table" then
-        vise.gameui.phone.feed_post(tostring(data.author_name or "LeonidaGram"), tostring(data.body or ""))
+        vise.gameui.phone.feed_post(tostring(data.author_name or "LeonidaGram"), tostring(data.body or ""), social_icon_key)
     elseif kind == "breaking_news" and type(data) == "table" then
-        vise.gameui.notice("banner", I18N.t(st.lang, "breaking"), tostring(data.headline or ""), nil, 6.0)
+        vise.gameui.notice("banner", I18N.t(st.lang, "breaking"), tostring(data.headline or ""), news_icon_key, 6.0)
     elseif kind == "sms" and type(data) == "table" then
         local who = tostring(data.npc_name or "Contato")
         vise.gameui.phone.message_send(who, tostring(data.body or ""))
-        vise.gameui.notice("toast", I18N.t(st.lang, "new_sms") .. " " .. who, tostring(data.body or ""), nil, 4.5)
+        vise.gameui.notice("toast", I18N.t(st.lang, "new_sms") .. " " .. who, tostring(data.body or ""), contacts_icon_key, 4.5)
     end
 end)
 
@@ -103,36 +122,39 @@ vise.on_tick(function(dt: number)
         return
     end
 
-    -- Lazily register phone apps without hardcoding icon slots (coexists with vise-apps)
     retry_timer -= dt
     if retry_timer <= 0.0 then
-        retry_timer = 10.0
+        retry_timer = 8.0
         local st = State.get()
+
+        social_icon_key = ensure_icon(social_icon_key, ICON_SOCIAL_PATH, "la_social")
+        news_icon_key = ensure_icon(news_icon_key, ICON_NEWS_PATH, "la_news")
+        contacts_icon_key = ensure_icon(contacts_icon_key, ICON_CONTACTS_PATH, "la_contacts")
+
         if social_app_id == nil then
-            local id, _ = vise.gameui.phone.app_add("la_leonidagram", I18N.t(st.lang, "app_social"))
-            if type(id) == "number" then social_app_id = id end
+            local ok, id = pcall(vise.gameui.phone.app_add, "la_leonidagram", I18N.t(st.lang, "app_social"), social_icon_key)
+            if ok and type(id) == "number" and id ~= 0 then social_app_id = id end
         end
         if news_app_id == nil then
-            local id, _ = vise.gameui.phone.app_add("la_news", I18N.t(st.lang, "app_news"))
-            if type(id) == "number" then news_app_id = id end
+            local ok, id = pcall(vise.gameui.phone.app_add, "la_news", I18N.t(st.lang, "app_news"), news_icon_key)
+            if ok and type(id) == "number" and id ~= 0 then news_app_id = id end
         end
         if contacts_app_id == nil then
-            local id, _ = vise.gameui.phone.app_add("la_contacts", I18N.t(st.lang, "app_contacts"))
-            if type(id) == "number" then contacts_app_id = id end
+            local ok, id = pcall(vise.gameui.phone.app_add, "la_contacts", I18N.t(st.lang, "app_contacts"), contacts_icon_key)
+            if ok and type(id) == "number" and id ~= 0 then contacts_app_id = id end
         end
-        -- Sync known NPCs to native phone contacts
+
         for i = 1, math.min(6, #st.npcs) do
             local n = st.npcs[i]
             if type(n) == "table" and type(n.id) == "string" and registered_contacts[n.id] == nil then
-                local cid, _ = vise.gameui.phone_contact_add(tostring(n.name or "Cidadão"), tostring(n.occupation or "Leonida"))
-                if type(cid) == "number" then
+                local ok, cid = pcall(vise.gameui.phone_contact_add, tostring(n.name or "Cidadão"), tostring(n.occupation or "Leonida"), contacts_icon_key)
+                if ok and type(cid) == "number" and cid ~= 0 then
                     registered_contacts[n.id] = cid
                 end
             end
         end
     end
 
-    -- Poll registered phone apps
     if social_app_id ~= nil then
         local pressed, _ = vise.gameui.phone.app_poll(social_app_id)
         if type(pressed) == "number" and pressed > 0 then
@@ -152,7 +174,6 @@ vise.on_tick(function(dt: number)
         end
     end
 
-    -- Poll native phone contacts for quick meetup SMS
     local st = State.get()
     for npc_id, cid in pairs(registered_contacts) do
         local sel, _ = vise.gameui.phone_contact_poll(cid)
@@ -161,7 +182,6 @@ vise.on_tick(function(dt: number)
         end
     end
 
-    -- Poll active modal page actions
     if active_page ~= nil then
         local btn, _ = vise.gameui.page_poll(active_page)
         if type(btn) == "number" and btn > 0 then
@@ -183,13 +203,16 @@ vise.on_tick(function(dt: number)
 end)
 
 vise.on_unload(function(_reason)
-    if social_app_id ~= nil then vise.gameui.phone.app_remove(social_app_id) end
-    if news_app_id ~= nil then vise.gameui.phone.app_remove(news_app_id) end
-    if contacts_app_id ~= nil then vise.gameui.phone.app_remove(contacts_app_id) end
+    if social_app_id ~= nil then pcall(vise.gameui.phone.app_remove, social_app_id) end
+    if news_app_id ~= nil then pcall(vise.gameui.phone.app_remove, news_app_id) end
+    if contacts_app_id ~= nil then pcall(vise.gameui.phone.app_remove, contacts_app_id) end
     for _, cid in pairs(registered_contacts) do
-        vise.gameui.phone_contact_remove(cid)
+        pcall(vise.gameui.phone_contact_remove, cid)
     end
+    if social_icon_key ~= nil then pcall(vise.gameui.picture_release, social_icon_key) end
+    if news_icon_key ~= nil then pcall(vise.gameui.picture_release, news_icon_key) end
+    if contacts_icon_key ~= nil then pcall(vise.gameui.picture_release, contacts_icon_key) end
     State.unbind_events()
 end)
 
-vise.log("[LeonidaAlive] Integração nativa de celular (vise.gameui.phone) carregada.")
+vise.log("[LeonidaAlive v1.1.0] Celular nativo carregado com icones PNG (vise-apps ready).")

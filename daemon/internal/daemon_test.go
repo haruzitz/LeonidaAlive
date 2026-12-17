@@ -260,3 +260,73 @@ func TestWorldSimAndWebAPISmoke(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestV110ModelsAutoDiscoveryKeybindsAndP0Preemption(t *testing.T) {
+	cfg := config.DefaultConfig()
+	if cfg.Keybinds.PTTKey != 0x62 || cfg.Keybinds.HUDToggleKey != 0x63 || cfg.Keybinds.TextChatKey != 0x6F || cfg.Keybinds.CancelKey != 0x6A {
+		t.Fatalf("unexpected v1.1.0 keybind defaults: %+v", cfg.Keybinds)
+	}
+	if !cfg.AmbientVoiceEnabled {
+		t.Fatalf("expected AmbientVoiceEnabled=true by default")
+	}
+
+	db, err := memory.OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p, err := pool.NewPool(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify 2026 seeded models (no retired llama-3.3-70b-versatile / llama-3.1-8b-instant)
+	snap := p.Snapshot()
+	rawSnap, _ := json.Marshal(snap)
+	snapStr := string(rawSnap)
+	if strings.Contains(snapStr, "llama-3.3-70b-versatile") || strings.Contains(snapStr, "llama-3.1-8b-instant") {
+		t.Fatalf("retired Groq models still present in snapshot: %s", snapStr)
+	}
+	if !strings.Contains(snapStr, "gemini-3.1-flash-lite") || !strings.Contains(snapStr, "gemini-3.8-flash-tts") || !strings.Contains(snapStr, "openai/gpt-oss-20b") {
+		t.Fatalf("expected 2026 models in snapshot, got: %s", snapStr)
+	}
+
+	// Mock /models endpoint for auto-discovery
+	var sawBearerAQ bool
+	mockModelsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer AQ.") {
+			sawBearerAQ = true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-3.1-flash-lite"},{"name":"models/gemini-3.8-flash-tts"}]}`))
+	}))
+	defer mockModelsSrv.Close()
+
+	_ = p.UpdateProvider("gemini", mockModelsSrv.URL, "gemini-3.1-flash-lite", true)
+	_, _ = p.AddKey("gemini", "AQ Token", "AQ.test_oauth_token_123456")
+
+	discovered, err := p.DiscoverModels(context.Background(), "gemini")
+	if err != nil {
+		t.Fatalf("DiscoverModels failed: %v", err)
+	}
+	if !sawBearerAQ || len(discovered) != 2 || discovered[0] != "gemini-3.1-flash-lite" {
+		t.Fatalf("unexpected discovery: sawAQ=%v models=%v", sawBearerAQ, discovered)
+	}
+
+	// Verify P2 ambient session is immediately cancelled on CancelActive / P0 preemption
+	store := memory.NewStore(db)
+	llmR := llm.NewRouterWithClients(p, &mockLLM{}, &mockLLM{})
+	sttR := stt.NewRouter(p)
+	vm := tts.NewVoiceManager(store, p, t.TempDir())
+	mic := audio.NewMicRecorder()
+	orch := pipeline.NewOrchestrator(cfg, config.LoadLocales(""), store, p, llmR, sttR, vm, mic)
+
+	p2Ctx, _ := orch.BeginAmbientSession(context.Background())
+	if p2Ctx.Err() != nil {
+		t.Fatalf("expected active P2 context")
+	}
+	orch.CancelActive()
+	if p2Ctx.Err() == nil {
+		t.Fatalf("expected P2 ambient context to be cancelled immediately on P0 preemption")
+	}
+}

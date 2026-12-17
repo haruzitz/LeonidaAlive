@@ -10,7 +10,7 @@
     "ptt_thinking": "NPC thinking...",
     "ptt_speaking": "Speaking...",
     "ptt_error": "AI Error (fallback active)",
-    "ptt_idle": "Ready (Hold Numpad 0 to talk)",
+    "ptt_idle": "Ready (Hold Numpad 2 to talk)",
     "target_none": "No NPC nearby",
     "target_prefix": "Target",
     "latency_ms": "ms",

@@ -1,12 +1,16 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Prepara locais, valida ausencia de xinput1_4.dll e gera dist/LeonidaAlive-v1.0.0.zip + SHA256SUMS.txt.
+    Prepara locais, valida ausencia de xinput1_4.dll e gera dist/LeonidaAlive-v<version>.zip + SHA256SUMS.txt.
 #>
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $Root = Split-Path -Parent $PSScriptRoot
+$ModJson = Get-Content -LiteralPath (Join-Path $Root "mod.json") -Raw | ConvertFrom-Json
+$Ver = $ModJson.version
+if (-not $Ver) { $Ver = "1.1.0" }
+
 $BinDir = Join-Path $Root "src\bin"
 $LocalesDst = Join-Path $BinDir "plugins\LeonidaAlive\locales"
 $DistDir = Join-Path $Root "dist"
@@ -29,7 +33,8 @@ Copy-Item -Force (Join-Path $Root "README.md") $StageDir
 Copy-Item -Force (Join-Path $Root "docs\*.md") (Join-Path $StageDir "docs")
 Copy-Item -Recurse -Force (Join-Path $BinDir "*") (Join-Path $StageDir "bin")
 
-$ZipPath = Join-Path $DistDir "LeonidaAlive-v1.0.0.zip"
+$ZipName = "LeonidaAlive-v$Ver.zip"
+$ZipPath = Join-Path $DistDir $ZipName
 if (Test-Path -LiteralPath $ZipPath) { Remove-Item -Force -LiteralPath $ZipPath }
 [System.IO.Compression.ZipFile]::CreateFromDirectory($StageDir, $ZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
@@ -40,11 +45,18 @@ try {
     if ($entries -match 'xinput1_4\.dll') {
         throw "ERRO CRITICO: xinput1_4.dll presente no pacote ZIP!"
     }
+    foreach ($reqFile in $ModJson.files) {
+        $rel = ("bin\" + ($reqFile -replace '/', '\'))
+        $relFwd = ("bin/" + ($reqFile -replace '\\', '/'))
+        if (($entries -notcontains $rel) -and ($entries -notcontains $relFwd)) {
+            throw "Arquivo declarado em mod.json ausente no ZIP: $reqFile"
+        }
+    }
     Write-Output ("Pacote gerado: {0} ({1} entradas)" -f $ZipPath, $entries.Count)
 } finally {
     $z.Dispose()
 }
 
 $hash = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLower()
-Set-Content -LiteralPath (Join-Path $DistDir "SHA256SUMS.txt") -Value ("{0}  LeonidaAlive-v1.0.0.zip" -f $hash) -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $DistDir "SHA256SUMS.txt") -Value ("{0}  {1}" -f $hash, $ZipName) -Encoding ASCII
 Write-Output ("SHA256: {0}" -f $hash)

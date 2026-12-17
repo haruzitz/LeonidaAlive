@@ -18,7 +18,7 @@
     <div class="ptt-pill" id="pttPill">
       <span class="pill-phase" id="pillPhase">PRONTO</span>
       <div class="vu-wrap"><div class="vu-fill" id="vuFill"></div></div>
-      <span class="pill-meta" id="pillMeta">Segure Numpad 0 para falar</span>
+      <span class="pill-meta" id="pillMeta">Segure Numpad 2 para falar</span>
     </div>
     <div class="quick-chat">
       <input type="text" id="quickChatInput" placeholder="Testar fala com NPC alvo..." />
@@ -80,12 +80,18 @@
               <input type="range" id="volSlider" min="0" max="200" value="100" />
             </div>
           </div>
+          <div class="form-row">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="ambientVoiceChk" checked style="width:auto;" />
+              <span>Ativar Vozes 3D em Conversas Espontâneas de Rua (NPC ↔ NPC)</span>
+            </label>
+          </div>
           <div class="keybinds-box">
-            <strong>Teclas Padrão (fora de F1–F12):</strong>
-            <span>PTT: <code>Numpad 0</code></span>
-            <span>HUD: <code>Numpad *</code></span>
-            <span>Texto: <code>Numpad -</code></span>
-            <span>Cancelar: <code>Numpad 7</code></span>
+            <strong>Teclas Padrão v1.1.0 (fora de F1–F12):</strong>
+            <span>PTT: <code>Numpad 2</code></span>
+            <span>HUD: <code>Numpad 3</code></span>
+            <span>Chat Texto: <code>Numpad /</code></span>
+            <span>Cancelar: <code>Numpad *</code></span>
           </div>
           <button id="saveCfgBtn" class="btn-primary">Salvar Configurações</button>
         </div>
@@ -97,7 +103,15 @@
       </div>
 
       <div class="card">
-        <h2>Roteamento Inteligente por Papel (Role Routing)</h2>
+        <div class="inline-row" style="justify-content:space-between;margin-bottom:8px;">
+          <h2 style="margin:0;">Roteamento Inteligente por Papel (Role Routing)</h2>
+          <div class="inline-row">
+            <select id="discoverProvSel" style="width:220px;"></select>
+            <button id="discoverModelsBtn" class="btn-secondary">Detectar Modelos Disponíveis</button>
+          </div>
+        </div>
+        <p id="discoverStatus" class="muted"></p>
+        <datalist id="discoveredModelsList"></datalist>
         <div id="routingTable" class="table-wrap"></div>
       </div>
     </section>

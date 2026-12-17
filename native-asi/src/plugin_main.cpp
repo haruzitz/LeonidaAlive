@@ -31,17 +31,24 @@ vise_handle_t g_cmd_event_handle{};
 std::atomic<bool> g_shutting_down{false};
 std::atomic<bool> g_ptt_held{false};
 
-// Default keybinds strictly outside F1-F12
-std::atomic<uint32_t> g_vk_ptt{VK_NUMPAD0};      // 0x60
-std::atomic<uint32_t> g_vk_hud{VK_MULTIPLY};     // 0x6A (Numpad *)
-std::atomic<uint32_t> g_vk_text{VK_SUBTRACT};    // 0x6D (Numpad -)
-std::atomic<uint32_t> g_vk_cancel{VK_NUMPAD7};   // 0x67
+// Conflict-free v1.1.0 Numpad defaults (100% live-editable via Dashboard / config)
+std::atomic<uint32_t> g_vk_ptt{VK_NUMPAD2};      // 0x62 (Numpad 2)
+std::atomic<uint32_t> g_vk_hud{VK_NUMPAD3};      // 0x63 (Numpad 3)
+std::atomic<uint32_t> g_vk_text{VK_DIVIDE};      // 0x6F (Numpad /)
+std::atomic<uint32_t> g_vk_cancel{VK_MULTIPLY};  // 0x6A (Numpad *)
 
 std::atomic<bool> g_pending_ptt_start{false};
 std::atomic<bool> g_pending_ptt_stop{false};
 std::atomic<bool> g_pending_cancel{false};
 std::atomic<bool> g_pending_hud_toggle{false};
 std::atomic<bool> g_pending_text_toggle{false};
+std::atomic<bool> g_pending_text_submit{false};
+
+std::mutex g_text_mu;
+bool g_text_chat_open = false;
+std::string g_text_chat_buf;
+std::string g_text_chat_target_name;
+std::string g_text_chat_target_sig;
 
 leonida::audio::LipSyncAnalyzer g_lipsync;
 leonida::audio::SpatialAudioEngine g_audio(g_lipsync);
@@ -85,6 +92,26 @@ void emit_luau_event(const char* name, const std::string& json_payload) {
     );
 }
 
+void sync_known_npc_names_from_json(const std::string& json) {
+    size_t pos = 0;
+    while ((pos = json.find("\"signature_hash\"", pos)) != std::string::npos) {
+        size_t obj_end = json.find('}', pos);
+        if (obj_end == std::string::npos) break;
+        std::string sub = json.substr(pos, obj_end - pos + 1);
+        std::string sig = leonida::json::extract_string(sub, "signature_hash", "");
+        // Also search slightly backwards for "name" in the same NPC JSON object
+        size_t obj_start = json.rfind('{', pos);
+        if (obj_start != std::string::npos && obj_end > obj_start) {
+            std::string full_obj = json.substr(obj_start, obj_end - obj_start + 1);
+            std::string nm = leonida::json::extract_string(full_obj, "name", "");
+            if (!sig.empty() && !nm.empty()) {
+                g_scanner.register_known_name(sig, nm);
+            }
+        }
+        pos = obj_end + 1;
+    }
+}
+
 void handle_daemon_frame(const leonida::ipc::Frame& f) {
     using namespace leonida::ipc;
     if (f.opcode == OP_AUDIO_PCM_CHUNK) {
@@ -125,9 +152,11 @@ void handle_daemon_frame(const leonida::ipc::Frame& f) {
         break;
     case OP_NPC_ACTION_CMD: {
         uint32_t h = static_cast<uint32_t>(leonida::json::extract_number(json, "npc_handle", 0));
+        uint32_t target_h = static_cast<uint32_t>(leonida::json::extract_number(json, "target_handle", 0));
+        std::string sig = leonida::json::extract_string(json, "npc_id", "");
         std::string act = leonida::json::extract_string(json, "action", "nenhuma");
         std::string mood = leonida::json::extract_string(json, "mood", "neutro");
-        g_actions.enqueue(h, act, mood);
+        g_actions.enqueue(h, sig, act, mood, target_h);
         break;
     }
     case OP_PHONE_SYNC:
@@ -137,6 +166,7 @@ void handle_daemon_frame(const leonida::ipc::Frame& f) {
         emit_luau_event("leonida_alive:key_health", json);
         break;
     case OP_WORLD_SIM_PUSH:
+        sync_known_npc_names_from_json(json);
         emit_luau_event("leonida_alive:world_sim", json);
         break;
     default:
@@ -149,7 +179,65 @@ void VISE_CALL on_hud_draw(void*, const vise_draw_api_v1* draw) {
     g_hud.render(draw);
 }
 
+char vk_to_ascii(uint32_t vk, bool shift) {
+    if (vk >= 'A' && vk <= 'Z') {
+        return shift ? static_cast<char>(vk) : static_cast<char>(vk + 32);
+    }
+    if (vk >= '0' && vk <= '9') {
+        if (!shift) return static_cast<char>(vk);
+        static const char kShiftedNums[] = ")!@#$%^&*(";
+        return kShiftedNums[vk - '0'];
+    }
+    switch (vk) {
+    case VK_SPACE:      return ' ';
+    case VK_OEM_COMMA:  return shift ? '<' : ',';
+    case VK_OEM_PERIOD: return shift ? '>' : '.';
+    case VK_OEM_MINUS:  return shift ? '_' : '-';
+    case VK_OEM_2:      return shift ? '?' : '/';
+    case VK_OEM_1:      return shift ? ':' : ';';
+    case VK_OEM_7:      return shift ? '"' : '\'';
+    default:            return 0;
+    }
+}
+
 void VISE_CALL on_key_event(void*, uint32_t vk_code, int32_t down, uint32_t modifiers) {
+    // Handle live typing inside the quick text-chat bar when open
+    {
+        std::lock_guard<std::mutex> lk(g_text_mu);
+        if (g_text_chat_open) {
+            if (!down) return;
+            if (vk_code == VK_ESCAPE || vk_code == g_vk_text.load(std::memory_order_relaxed)) {
+                g_text_chat_open = false;
+                g_text_chat_buf.clear();
+                g_hud.set_text_chat_state(false, "", "");
+                emit_luau_event("leonida_alive:text_input_state", R"({"open":false,"text":""})");
+                return;
+            }
+            if (vk_code == VK_RETURN) {
+                g_text_chat_open = false;
+                g_pending_text_submit.store(true, std::memory_order_release);
+                g_hud.set_text_chat_state(false, "", "");
+                return;
+            }
+            if (vk_code == VK_BACK) {
+                while (!g_text_chat_buf.empty()) {
+                    unsigned char c = static_cast<unsigned char>(g_text_chat_buf.back());
+                    g_text_chat_buf.pop_back();
+                    if ((c & 0xC0u) != 0x80u) break;
+                }
+                g_hud.set_text_chat_state(true, g_text_chat_buf, g_text_chat_target_name);
+                return;
+            }
+            bool shift = (modifiers & VISE_KEY_MOD_SHIFT) != 0;
+            char ch = vk_to_ascii(vk_code, shift);
+            if (ch != 0 && g_text_chat_buf.size() < 160) {
+                g_text_chat_buf.push_back(ch);
+                g_hud.set_text_chat_state(true, g_text_chat_buf, g_text_chat_target_name);
+            }
+            return;
+        }
+    }
+
     if ((modifiers & VISE_KEY_MOD_REPEAT) != 0) return;
 
     if (vk_code == g_vk_ptt.load(std::memory_order_relaxed)) {
@@ -177,6 +265,8 @@ void VISE_CALL on_luau_command(void*, vise_str_view_t, vise_str_view_t payload_j
     if (cmd == "cancel") {
         g_audio.cancel_all();
         g_pipe.send_frame(leonida::ipc::OP_CANCEL_SPEECH, 0, "{}");
+    } else if (cmd == "open_text_chat") {
+        g_pending_text_toggle.store(true, std::memory_order_release);
     } else {
         g_pipe.send_frame(leonida::ipc::OP_UI_COMMAND, 0, payload);
     }
@@ -190,22 +280,18 @@ void VISE_CALL script_fiber_main(void*) {
     auto last_shoot_event = std::chrono::steady_clock::now() - std::chrono::seconds(15);
 
     while (!g_shutting_down.load(std::memory_order_relaxed)) {
-        // 1. Key actions queued safely from keyboard callback
         if (g_pending_hud_toggle.exchange(false)) {
             emit_luau_event("leonida_alive:toggle_hud", "{}");
-        }
-        if (g_pending_text_toggle.exchange(false)) {
-            emit_luau_event("leonida_alive:toggle_text_chat", "{}");
         }
         if (g_pending_cancel.exchange(false)) {
             g_audio.cancel_all();
             g_pipe.send_frame(leonida::ipc::OP_CANCEL_SPEECH, 0, "{}");
         }
 
-        // 2. Sample world state (always on PTT edge or every 200ms = 5Hz)
         auto now = std::chrono::steady_clock::now();
         bool need_snap = (now - last_snapshot >= std::chrono::milliseconds(200)) ||
-                         g_pending_ptt_start.load(std::memory_order_relaxed);
+                         g_pending_ptt_start.load(std::memory_order_relaxed) ||
+                         g_pending_text_toggle.load(std::memory_order_relaxed);
 
         leonida::world::WorldSample world;
         if (need_snap) {
@@ -230,17 +316,62 @@ void VISE_CALL script_fiber_main(void*) {
             world = g_latest_world;
         }
 
-        // 3. Handle PTT edges with freshly captured target NPC
+        // Toggle quick text-chat bar (Numpad /)
+        if (g_pending_text_toggle.exchange(false)) {
+            std::string tname = "Cidadão Próximo";
+            std::string tsig;
+            if (world.target_index >= 0 && world.target_index < static_cast<int>(world.nearby.size())) {
+                tname = world.nearby[world.target_index].display_name;
+                tsig  = world.nearby[world.target_index].signature;
+            }
+            bool now_open = false;
+            {
+                std::lock_guard<std::mutex> lk(g_text_mu);
+                g_text_chat_open = !g_text_chat_open;
+                now_open = g_text_chat_open;
+                g_text_chat_buf.clear();
+                g_text_chat_target_name = tname;
+                g_text_chat_target_sig = tsig;
+            }
+            g_hud.set_text_chat_state(now_open, "", tname);
+            std::string ev = std::string("{\"open\":") + (now_open ? "true" : "false") +
+                             ",\"target_name\":\"" + leonida::json::escape(tname) +
+                             "\",\"target_id\":\"" + leonida::json::escape(tsig) + "\"}";
+            emit_luau_event("leonida_alive:toggle_text_chat", ev);
+        }
+
+        if (g_pending_text_submit.exchange(false)) {
+            std::string txt, sig;
+            {
+                std::lock_guard<std::mutex> lk(g_text_mu);
+                txt = g_text_chat_buf;
+                sig = g_text_chat_target_sig;
+                g_text_chat_buf.clear();
+            }
+            if (!txt.empty()) {
+                g_audio.cancel_all();
+                std::string msg = "{\"text\":\"" + leonida::json::escape(txt) +
+                                  "\",\"npc_id\":\"" + leonida::json::escape(sig) + "\"}";
+                g_pipe.send_frame(leonida::ipc::OP_TEXT_CHAT, 0, msg);
+            }
+            emit_luau_event("leonida_alive:text_input_state", R"({"open":false,"text":""})");
+        }
+
+        // PTT start (P0 priority: preempts any ambient P2 chatter immediately!)
         if (g_pending_ptt_start.exchange(false)) {
             g_audio.cancel_all();
             std::string payload = "{}";
-            std::string tname = "NPC Próximo";
+            std::string tname = "Cidadão Próximo";
             if (world.target_index >= 0 && world.target_index < static_cast<int>(world.nearby.size())) {
                 const auto& t = world.nearby[world.target_index];
-                char buf[256];
+                tname = t.display_name;
+                char buf[384];
                 std::snprintf(buf, sizeof(buf),
-                    R"({"handle":%u,"signature":"%s","gender":"%s","distance":%.2f,"x":%.2f,"y":%.2f,"z":%.2f})",
-                    t.handle.short_id(), t.handle.signature().c_str(), t.gender.c_str(),
+                    R"({"handle":%u,"signature":"%s","name":"%s","gender":"%s","distance":%.2f,"x":%.2f,"y":%.2f,"z":%.2f})",
+                    t.handle.short_id(),
+                    t.signature.c_str(),
+                    leonida::json::escape(t.display_name).c_str(),
+                    t.gender.c_str(),
                     t.distance, t.pos.x, t.pos.y, t.pos.z);
                 payload = buf;
             }
@@ -251,17 +382,17 @@ void VISE_CALL script_fiber_main(void*) {
             g_pipe.send_frame(leonida::ipc::OP_PTT_STOP, 0, "{}");
         }
 
-        // 4. 60Hz spatial audio listener/speaker update + lip-sync decay & action execution
+        // 60Hz hardware-cursor lip-sync & 3D speaker position tracking
+        g_audio.tick_playback_lipsync(0.016f);
         if (g_audio.is_playing()) {
-            uint32_t spk_id = g_active_speaker_short_id.load(std::memory_order_relaxed);
+            uint32_t spk_id = g_audio.active_speaker();
+            if (spk_id == 0) spk_id = g_active_speaker_short_id.load(std::memory_order_relaxed);
             auto ped = g_scanner.find_by_short_id(spk_id);
             leonida::audio::Vec3 spk_pos = world.player_pos;
             if (ped.valid()) {
                 g_scanner.get_ped_head_coords(ped, spk_pos);
             }
             g_audio.set_spatial_state(world.cam_pos, world.cam_heading_deg, spk_pos, false);
-        } else {
-            g_lipsync.decay_tick(0.016f);
         }
 
         g_actions.tick(g_scanner, world, g_lipsync.snapshot());
@@ -286,7 +417,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     info->abi_major = VISE_ABI_MAJOR;
     info->abi_minor = VISE_ABI_MINOR;
     info->name    = vise_str_view_t{"Leonida Alive", 13};
-    info->version = vise_str_view_t{"1.0.0", 5};
+    info->version = vise_str_view_t{"1.1.0", 5};
     info->author  = vise_str_view_t{"haruzitz", 8};
 
     g_audio.init();
@@ -306,7 +437,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         host->subscribe_event(host->ctx, vise_str_view_t{cmd_ev, std::strlen(cmd_ev)}, on_luau_command, nullptr, &g_cmd_event_handle);
     }
 
-    vise_log_info("[LeonidaAlive] Plugin nativo carregado (PTT: Numpad 0, HUD: Numpad *, Texto: Numpad -, Cancelar: Numpad 7).");
+    vise_log_info("[LeonidaAlive v1.1.0] Carregado (PTT: Numpad 2, HUD: Numpad 3, Chat Texto: Numpad /, Cancelar: Numpad *).");
     return VISE_OK;
 }
 

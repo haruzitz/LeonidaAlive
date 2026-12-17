@@ -13,12 +13,28 @@ import (
 )
 
 type GeminiClient struct {
-	httpClient *http.Client
+	httpClient   *http.Client
+	openaiCompat *OpenAICompatClient
 }
 
 func NewGeminiClient() *GeminiClient {
 	return &GeminiClient{
-		httpClient: &http.Client{Timeout: 35 * time.Second},
+		httpClient:   &http.Client{Timeout: 35 * time.Second},
+		openaiCompat: NewOpenAICompatClient(),
+	}
+}
+
+func applyGeminiAuth(req *http.Request, apiKey string) {
+	k := strings.TrimSpace(apiKey)
+	if k == "" {
+		return
+	}
+	if strings.HasPrefix(k, "AQ.") || strings.HasPrefix(k, "ya29.") {
+		req.Header.Set("Authorization", "Bearer "+k)
+		// Some Google AI Studio endpoints also accept x-goog-api-key for AQ.* keys
+		req.Header.Set("x-goog-api-key", k)
+	} else {
+		req.Header.Set("x-goog-api-key", k)
 	}
 }
 
@@ -27,9 +43,21 @@ func (c *GeminiClient) StreamChat(ctx context.Context, baseURL, apiKey string, r
 	if baseURL == "" {
 		baseURL = "https://generativelanguage.googleapis.com/v1beta"
 	}
-	model := req.Model
+	trimmedBase := strings.TrimRight(baseURL, "/")
+	model := strings.TrimPrefix(req.Model, "models/")
 	if model == "" {
-		model = "gemini-2.5-flash"
+		model = "gemini-3.1-flash-lite"
+	}
+
+	// Support https://generativelanguage.googleapis.com/v1beta/openai seamlessly
+	if strings.HasSuffix(trimmedBase, "/openai") {
+		oaiReq := req
+		oaiReq.Model = model
+		res, err := c.openaiCompat.StreamChat(ctx, trimmedBase, apiKey, oaiReq)
+		if err == nil {
+			res.ProviderID = "gemini"
+		}
+		return res, err
 	}
 
 	var sysParts []map[string]string
@@ -61,12 +89,13 @@ func (c *GeminiClient) StreamChat(ctx context.Context, baseURL, apiKey string, r
 	}
 
 	payload, _ := json.Marshal(body)
-	endpoint := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse&key=%s", strings.TrimRight(baseURL, "/"), model, apiKey)
+	endpoint := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", trimmedBase, model)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return StreamResult{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	applyGeminiAuth(httpReq, apiKey)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {

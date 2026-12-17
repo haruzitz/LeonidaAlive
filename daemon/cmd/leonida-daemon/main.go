@@ -92,11 +92,12 @@ func main() {
 		switch f.Opcode {
 		case ipc.OpHelloASI:
 			pipeSrv.SendJSON(ipc.OpHelloDaemon, f.CorrID, map[string]any{
-				"version":   "1.0.0",
+				"version":   "1.1.0",
 				"http_port": cfg.HTTPPort,
 				"config":    orch.Config(),
 			})
 			pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, keyPool.Snapshot())
+			pushWorldSnapshotToPipe(pipeSrv, store)
 		case ipc.OpWorldSnapshot:
 			var snap pipeline.WorldSnapshot
 			if json.Unmarshal(f.Payload, &snap) == nil {
@@ -135,8 +136,13 @@ func main() {
 				Cmd     string          `json:"cmd"`
 				Payload json.RawMessage `json:"payload"`
 			}
+			// Also tolerate flat Luau command tables {"cmd":"...","npc_id":"..."}
 			if json.Unmarshal(f.Payload, &cmd) == nil {
-				handleLuauCommand(cmd.Cmd, cmd.Payload, store, keyPool, orch, world, webSrv)
+				rawArg := cmd.Payload
+				if len(rawArg) == 0 {
+					rawArg = f.Payload
+				}
+				handleLuauCommand(cmd.Cmd, rawArg, store, keyPool, orch, world, webSrv, pipeSrv)
 			}
 		}
 	}
@@ -147,6 +153,7 @@ func main() {
 		}
 		if connected {
 			pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, keyPool.Snapshot())
+			pushWorldSnapshotToPipe(pipeSrv, store)
 		}
 	}
 
@@ -205,6 +212,16 @@ func main() {
 		},
 	)
 
+	world.SetTargetActionCallback(func(npcHandle, targetHandle uint32, npcID, action, mood string) {
+		pipeSrv.SendJSON(ipc.OpNPCActionCmd, 0, map[string]any{
+			"npc_handle":    npcHandle,
+			"target_handle": targetHandle,
+			"npc_id":        npcID,
+			"action":        action,
+			"mood":          mood,
+		})
+	})
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -239,7 +256,22 @@ func main() {
 	_ = httpSrv.Shutdown(shutCtx)
 }
 
-func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *pool.Pool, orch *pipeline.Orchestrator, world *worldsim.Engine, webSrv *web.Server) {
+func pushWorldSnapshotToPipe(pipeSrv *ipc.Server, store *memory.Store) {
+	npcs, _ := store.ListNPCs(16)
+	posts, _ := store.ListSocialPosts(10)
+	news, _ := store.ListNewsArticles(10)
+	gossip, _ := store.ListGossipGraph(8)
+	voices, _ := store.ListVoices()
+	pipeSrv.SendJSON(ipc.OpWorldSimPush, 0, map[string]any{
+		"npcs":   npcs,
+		"posts":  posts,
+		"news":   news,
+		"gossip": gossip,
+		"voices": voices,
+	})
+}
+
+func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *pool.Pool, orch *pipeline.Orchestrator, world *worldsim.Engine, webSrv *web.Server, pipeSrv *ipc.Server) {
 	switch cmd {
 	case "like_post":
 		var b struct {
@@ -247,6 +279,7 @@ func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *
 		}
 		if json.Unmarshal(raw, &b) == nil {
 			_, _ = store.ToggleLikePost(b.PostID)
+			pushWorldSnapshotToPipe(pipeSrv, store)
 			webSrv.BroadcastWS("world_sim", map[string]bool{"refresh": true})
 		}
 	case "send_sms":
@@ -269,7 +302,36 @@ func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *
 			_ = cfg.Validate()
 			orch.UpdateConfig(cfg)
 			_ = store.SaveSetting("runtime_config", cfg)
+			pipeSrv.SendJSON(ipc.OpConfigPatch, 0, cfg)
 		}
+	case "toggle_ambient_voice":
+		var b struct {
+			Enabled bool `json:"enabled"`
+		}
+		if json.Unmarshal(raw, &b) == nil {
+			cfg := orch.Config()
+			cfg.AmbientVoiceEnabled = b.Enabled
+			orch.UpdateConfig(cfg)
+			_ = store.SaveSetting("runtime_config", cfg)
+			pipeSrv.SendJSON(ipc.OpConfigPatch, 0, cfg)
+			webSrv.BroadcastWS("config", cfg)
+		}
+	case "set_npc_voice":
+		var b struct {
+			NPCID          string `json:"npc_id"`
+			VoiceProfileID string `json:"voice_profile_id"`
+		}
+		if json.Unmarshal(raw, &b) == nil && b.NPCID != "" && b.VoiceProfileID != "" {
+			_ = store.SetNPCVoice(b.NPCID, b.VoiceProfileID)
+			pushWorldSnapshotToPipe(pipeSrv, store)
+			webSrv.BroadcastWS("world_sim", map[string]bool{"refresh": true})
+		}
+	case "test_mic":
+		go func() {
+			orch.HandlePTTStart(&pipeline.WorldNPCInfo{Name: "Teste de Microfone", Signature: "mic_test"})
+			time.Sleep(2 * time.Second)
+			orch.CancelActive()
+		}()
 	case "text_chat":
 		var b struct {
 			Text  string `json:"text"`
@@ -296,9 +358,13 @@ func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *
 				b.Importance = 6
 			}
 			_, _ = store.AddMemory(b.NPCID, "player", "player", b.Content, b.Importance, 0.0, "manual")
+			pushWorldSnapshotToPipe(pipeSrv, store)
 			webSrv.BroadcastWS("world_sim", map[string]bool{"refresh": true})
 		}
 	case "refresh_health":
-		webSrv.BroadcastWS("key_health", p.Snapshot())
+		snap := p.Snapshot()
+		pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, snap)
+		pushWorldSnapshotToPipe(pipeSrv, store)
+		webSrv.BroadcastWS("key_health", snap)
 	}
 }

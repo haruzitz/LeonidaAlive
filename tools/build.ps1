@@ -60,6 +60,7 @@ $TestSrc = @(
     (Join-Path $Root "native-asi\src\spatial_audio.cpp"),
     (Join-Path $Root "native-asi\src\world_scanner.cpp"),
     (Join-Path $Root "native-asi\src\npc_actions.cpp"),
+    (Join-Path $Root "native-asi\src\hud_overlay.cpp"),
     (Join-Path $Root "native-asi\tests\test_native_core.cpp")
 )
 & $Zig c++ -target x86_64-windows-gnu -std=c++20 -O2 "-I$Inc1" "-I$Inc2" "-I$Inc3" @TestSrc -lwinmm -o (Join-Path $Root "build\test_native_core.exe")
@@ -87,7 +88,7 @@ $proc = Start-Process -FilePath $DaemonExe -ArgumentList @(
 
 try {
     Start-Sleep -Milliseconds 900
-    $endpoints = @("/", "/api/health", "/api/config", "/api/keys", "/api/voices", "/api/npcs", "/api/world/feed", "/api/world/news", "/api/world/gossip")
+    $endpoints = @("/", "/api/health", "/api/config", "/api/keys", "/api/providers/edge_tts/models", "/api/voices", "/api/npcs", "/api/world/feed", "/api/world/news", "/api/world/gossip")
     foreach ($ep in $endpoints) {
         $resp = Invoke-WebRequest -Uri ("http://127.0.0.1:18787" + $ep) -UseBasicParsing -TimeoutSec 5
         if ($resp.StatusCode -ne 200) {

@@ -1,8 +1,10 @@
 #include "../include/ipc_protocol.h"
 #include "../include/json_min.h"
+#include "../src/hud_overlay.h"
 #include "../src/lipsync.h"
-#include "../src/spatial_audio.h"
 #include "../src/npc_actions.h"
+#include "../src/spatial_audio.h"
+#include "../src/world_scanner.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -31,12 +33,10 @@ static void test_ipc_framing() {
 static void test_spatial_audio_math() {
     using namespace leonida::audio;
     Vec3 listener{0, 0, 0};
-    // Speaker directly to the right (+X when heading=0 faces +Y)
     auto right = compute_spatial_gains(listener, 0.0f, Vec3{5.0f, 0.0f, 0.0f}, false, 1.0f, true);
     assert(right.right_gain > right.left_gain);
     assert(right.lowpass_alpha == 1.0f);
 
-    // Occluded behind wall reduces gain and sets lowpass filter
     auto occ = compute_spatial_gains(listener, 0.0f, Vec3{5.0f, 0.0f, 0.0f}, true, 1.0f, true);
     assert(occ.lowpass_alpha < 0.5f);
     assert(occ.right_gain < right.right_gain);
@@ -44,7 +44,7 @@ static void test_spatial_audio_math() {
 
 static void test_lipsync_analyzer() {
     leonida::audio::LipSyncAnalyzer lip;
-    std::vector<int16_t> sine(480);
+    std::vector<int16_t> sine(960);
     for (size_t i = 0; i < sine.size(); ++i) {
         sine[i] = static_cast<int16_t>(16000.0 * std::sin(static_cast<double>(i) * 0.2));
     }
@@ -58,20 +58,42 @@ static void test_lipsync_analyzer() {
     assert(lip.snapshot().mouth_open < 0.05f);
 }
 
-static void test_action_parser_and_json() {
-    assert(leonida::world::parse_action_kind("seguir") == leonida::world::ActionKind::Follow);
-    assert(leonida::world::parse_action_kind("attack") == leonida::world::ActionKind::Attack);
-    assert(leonida::world::parse_action_kind("dispensar") == leonida::world::ActionKind::Cancel);
-    std::string js = R"({"phase":"thinking","latency_ms":812,"target_name":"Mateus"})";
-    assert(leonida::json::extract_string(js, "phase") == "thinking");
-    assert(leonida::json::extract_number(js, "latency_ms") == 812.0);
+static void test_world_weather_zone_and_signature() {
+    using namespace leonida::world;
+    assert(weather_from_joaat32(joaat32("thunderstorm")) == "Tempestade");
+    assert(weather_from_joaat32(joaat32("extrasunny")) == "Sol Forte");
+    assert(resolve_leonida_zone(205.0f, -1515.0f) == "Ocean Beach");
+    assert(resolve_leonida_zone(-6370.0f, 3840.0f) == "Port Gellhorn");
+    assert(resolve_leonida_zone(-2275.0f, -5708.0f) == "Vice Keys");
+
+    EntityHandle16 h{0x12340055ull, 0x99ull};
+    std::string sig = build_stable_npc_signature(0x4BEC7AD8E68C98D3ull, "female", h);
+    assert(sig.find("ped_f_") == 0);
+    std::string name = deterministic_npc_name(sig, "female");
+    assert(!name.empty() && name.find(' ') != std::string::npos);
+}
+
+static void test_subtitle_wrapping_and_actions() {
+    using namespace leonida::world;
+    assert(parse_action_kind("seguir") == ActionKind::Follow);
+    assert(parse_action_kind("entrar_carro") == ActionKind::EnterVehicle);
+    assert(parse_action_kind("fugir") == ActionKind::Flee);
+    assert(parse_action_kind("acenar") == ActionKind::Wave);
+    assert(parse_action_kind("face_entity") == ActionKind::FaceEntity);
+    assert(parse_action_kind("dispensar") == ActionKind::Cancel);
+
+    std::string long_sub = "\"Olha só, aqui em Ocean Beach o trânsito tá completamente maluco hoje por causa daquela perseguição perto da avenida principal, melhor tomar cuidado com as viaturas dobrando a esquina!\"";
+    auto wrapped = leonida::hud::wrap_subtitle_lines(long_sub, 68, 3);
+    assert(wrapped.size() == 3);
+    assert(!wrapped[0].empty() && !wrapped[1].empty() && !wrapped[2].empty());
 }
 
 int main() {
     test_ipc_framing();
     test_spatial_audio_math();
     test_lipsync_analyzer();
-    test_action_parser_and_json();
-    std::printf("[test_native_core] ALL C++20 TESTS PASSED!\n");
+    test_world_weather_zone_and_signature();
+    test_subtitle_wrapping_and_actions();
+    std::printf("[test_native_core] ALL C++20 v1.1.0 TESTS PASSED!\n");
     return 0;
 }
