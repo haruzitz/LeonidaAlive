@@ -25,6 +25,7 @@ type WorldNPCInfo struct {
 	Name       string  `json:"name"`
 	Gender     string  `json:"gender"`
 	AgeBracket string  `json:"age_bracket"`
+	Occupation string  `json:"occupation,omitempty"`
 	Distance   float64 `json:"distance"`
 	X          float64 `json:"x"`
 	Y          float64 `json:"y"`
@@ -46,18 +47,19 @@ type WorldSnapshot struct {
 }
 
 type HUDState struct {
-	Phase       string  `json:"phase"` // idle | recording | transcribing | thinking | speaking | error
-	VULevel     float64 `json:"vu_level"`
-	DurationSec float64 `json:"duration_sec"`
-	TargetName  string  `json:"target_name"`
-	TargetID    string  `json:"target_id"`
-	Transcript  string  `json:"transcript"`
-	Subtitle    string  `json:"subtitle"`
-	Mood        string  `json:"mood"`
-	Provider    string  `json:"provider"`
-	LatencyMs   int64   `json:"latency_ms"`
-	ErrorText   string  `json:"error_text"`
-	UpdatedAt   int64   `json:"updated_at"`
+	Phase        string  `json:"phase"` // idle | recording | transcribing | thinking | speaking | error
+	VULevel      float64 `json:"vu_level"`
+	DurationSec  float64 `json:"duration_sec"`
+	TargetName   string  `json:"target_name"`
+	TargetGender string  `json:"target_gender,omitempty"`
+	TargetID     string  `json:"target_id"`
+	Transcript   string  `json:"transcript"`
+	Subtitle     string  `json:"subtitle"`
+	Mood         string  `json:"mood"`
+	Provider     string  `json:"provider"`
+	LatencyMs    int64   `json:"latency_ms"`
+	ErrorText    string  `json:"error_text"`
+	UpdatedAt    int64   `json:"updated_at"`
 }
 
 type Orchestrator struct {
@@ -184,12 +186,16 @@ func (o *Orchestrator) HandlePTTStart(targetOverride *WorldNPCInfo) {
 	}
 
 	targetName := o.locales.Get(cfg.Language, "hud.target_none", "Cidadão de Leonida")
+	targetGender := "male"
 	targetID := ""
 	if target != nil {
 		if target.Name != "" {
 			targetName = target.Name
 		} else {
 			targetName = "Cidadão Próximo"
+		}
+		if target.Gender != "" {
+			targetGender = target.Gender
 		}
 		targetID = target.Signature
 	}
@@ -198,9 +204,10 @@ func (o *Orchestrator) HandlePTTStart(targetOverride *WorldNPCInfo) {
 	go o.prewarmTarget(target, snap.PlayerZone)
 
 	o.pushHUD(HUDState{
-		Phase:      "recording",
-		TargetName: targetName,
-		TargetID:   targetID,
+		Phase:        "recording",
+		TargetName:   targetName,
+		TargetGender: targetGender,
+		TargetID:     targetID,
 	})
 
 	lastEmit := time.Now()
@@ -210,11 +217,12 @@ func (o *Orchestrator) HandlePTTStart(targetOverride *WorldNPCInfo) {
 		}
 		lastEmit = time.Now()
 		o.pushHUD(HUDState{
-			Phase:       "recording",
-			VULevel:     rms,
-			DurationSec: dur,
-			TargetName:  targetName,
-			TargetID:    targetID,
+			Phase:        "recording",
+			VULevel:      rms,
+			DurationSec:  dur,
+			TargetName:   targetName,
+			TargetGender: targetGender,
+			TargetID:     targetID,
 		})
 	})
 	if err != nil {
@@ -336,27 +344,32 @@ func (o *Orchestrator) BeginAmbientSession(parent context.Context) (context.Cont
 	return ctx, cancel
 }
 
-// EnsureWorldNPC materializes a nearby scanned pedestrian into SQLite with a persistent voice profile.
+// EnsureWorldNPC materializes a nearby scanned pedestrian into SQLite with a persistent gender-matched voice profile.
 func (o *Orchestrator) EnsureWorldNPC(info WorldNPCInfo, zone string) memory.NPC {
 	sig := info.Signature
 	if sig == "" {
 		sig = fmt.Sprintf("ped_%d", info.Handle)
 	}
 	if existing, err := o.store.GetNPC(sig); err == nil {
+		o.healNPCGenderAndRole(&existing, info)
 		_, _ = o.voiceMgr.EnsureVoiceForNPC(&existing)
 		return existing
-	}
-	name := info.Name
-	if name == "" {
-		name = generateLocalName(sig, info.Gender)
 	}
 	gender := info.Gender
 	if gender == "" {
 		gender = "male"
 	}
+	name := info.Name
+	if name == "" {
+		name = generateLocalName(sig, gender)
+	}
 	age := info.AgeBracket
 	if age == "" {
 		age = "adult"
+	}
+	occ := info.Occupation
+	if occ == "" {
+		occ = pickOccupation(sig)
 	}
 	npc, _ := o.store.UpsertNPC(memory.NPC{
 		ID:             "npc_" + sanitizeID(sig),
@@ -365,7 +378,7 @@ func (o *Orchestrator) EnsureWorldNPC(info WorldNPCInfo, zone string) memory.NPC
 		Gender:         gender,
 		AgeBracket:     age,
 		AccentRegion:   "Leonida PT-BR",
-		Occupation:     pickOccupation(sig),
+		Occupation:     occ,
 		Bio:            "Morador de Leonida visto em " + zone,
 		CurrentMood:    "neutro",
 		LastZone:       zone,
@@ -375,6 +388,30 @@ func (o *Orchestrator) EnsureWorldNPC(info WorldNPCInfo, zone string) memory.NPC
 		_, _ = o.voiceMgr.EnsureVoiceForNPC(&npc)
 	}
 	return npc
+}
+
+func (o *Orchestrator) healNPCGenderAndRole(existing *memory.NPC, info WorldNPCInfo) {
+	changed := false
+	g := strings.ToLower(strings.TrimSpace(info.Gender))
+	if (g == "male" || g == "female") && !strings.EqualFold(existing.Gender, g) {
+		existing.Gender = g
+		existing.VoiceProfileID = ""
+		if info.Name != "" {
+			existing.Name = info.Name
+		} else {
+			existing.Name = generateLocalName(existing.SignatureHash, g)
+		}
+		changed = true
+	}
+	if info.Occupation != "" && (existing.Occupation == "" || existing.Occupation == "Morador") {
+		existing.Occupation = info.Occupation
+		changed = true
+	}
+	if changed {
+		if updated, err := o.store.UpsertNPC(*existing); err == nil && updated.ID != "" {
+			*existing = updated
+		}
+	}
 }
 
 // SpeakAmbientLine synthesizes and streams one P2 NPC-to-NPC line in 3D from speakerHandle, waiting for real playback duration.
@@ -457,51 +494,16 @@ func (o *Orchestrator) prewarmTarget(target *WorldNPCInfo, zone string) {
 	var handle uint32
 	if target != nil {
 		handle = target.Handle
-		sig := target.Signature
-		if sig == "" {
-			sig = fmt.Sprintf("ped_%d", target.Handle)
-		}
-		existing, err := o.store.GetNPC(sig)
-		if err == nil {
-			npc = existing
-		} else {
-			name := target.Name
-			if name == "" {
-				name = generateLocalName(sig, target.Gender)
-			}
-			gender := target.Gender
-			if gender == "" {
-				gender = "male"
-			}
-			age := target.AgeBracket
-			if age == "" {
-				age = "adult"
-			}
-			npc, _ = o.store.UpsertNPC(memory.NPC{
-				ID:             "npc_" + sanitizeID(sig),
-				SignatureHash:  sig,
-				Name:           name,
-				Gender:         gender,
-				AgeBracket:     age,
-				AccentRegion:   "Leonida PT-BR",
-				Occupation:     pickOccupation(sig),
-				Bio:            "Morador de Leonida encontrado em " + zone,
-				CurrentMood:    "neutro",
-				LastZone:       zone,
-				LastCoordsJSON: fmt.Sprintf(`{"x":%.2f,"y":%.2f,"z":%.2f}`, target.X, target.Y, target.Z),
-			})
-		}
+		npc = o.EnsureWorldNPC(*target, zone)
 	} else {
 		// Fallback to first pinned NPC for testing outside game / when alone
 		list, _ := o.store.ListNPCs(1)
 		if len(list) > 0 {
 			npc = list[0]
+			_, _ = o.voiceMgr.EnsureVoiceForNPC(&npc)
 		}
 	}
 
-	if npc.ID != "" {
-		_, _ = o.voiceMgr.EnsureVoiceForNPC(&npc)
-	}
 	o.worldMu.Lock()
 	o.prewarmedNPC = &npc
 	o.prewarmHandle = handle
@@ -545,10 +547,11 @@ func (o *Orchestrator) runDialogueTurn(ctx context.Context, playerText string, e
 
 	voiceProfile, _ := o.voiceMgr.EnsureVoiceForNPC(&npc)
 	o.pushHUD(HUDState{
-		Phase:      "thinking",
-		TargetName: npc.Name,
-		TargetID:   npc.ID,
-		Transcript: playerText,
+		Phase:        "thinking",
+		TargetName:   npc.Name,
+		TargetGender: npc.Gender,
+		TargetID:     npc.ID,
+		Transcript:   playerText,
 	})
 
 	// Build compact layered prompt (~1200-2200 tokens, never bloated 12k tokens)
@@ -566,6 +569,9 @@ func (o *Orchestrator) runDialogueTurn(ctx context.Context, playerText string, e
 	var firstAudioOnce sync.Once
 	var totalSpoken strings.Builder
 	var activeProvider string
+	var spokenChunks atomic.Int32
+	var ttsErrMu sync.Mutex
+	var lastTTSErr string
 
 	go func() {
 		defer ttsWg.Done()
@@ -580,8 +586,12 @@ func (o *Orchestrator) runDialogueTurn(ctx context.Context, playerText string, e
 			}
 			ttsRes, err := o.voiceMgr.SynthesizeForVoice(ctx, voiceProfile, sentence, mood)
 			if err != nil {
+				ttsErrMu.Lock()
+				lastTTSErr = err.Error()
+				ttsErrMu.Unlock()
 				continue
 			}
+			spokenChunks.Add(1)
 			if totalSpoken.Len() > 0 {
 				totalSpoken.WriteByte(' ')
 			}
@@ -589,14 +599,15 @@ func (o *Orchestrator) runDialogueTurn(ctx context.Context, playerText string, e
 
 			firstAudioOnce.Do(func() {
 				o.pushHUD(HUDState{
-					Phase:      "speaking",
-					TargetName: npc.Name,
-					TargetID:   npc.ID,
-					Transcript: playerText,
-					Subtitle:   sentence,
-					Mood:       mood,
-					Provider:   activeProvider + " + " + ttsRes.ProviderID,
-					LatencyMs:  time.Since(tTurn0).Milliseconds(),
+					Phase:        "speaking",
+					TargetName:   npc.Name,
+					TargetGender: npc.Gender,
+					TargetID:     npc.ID,
+					Transcript:   playerText,
+					Subtitle:     sentence,
+					Mood:         mood,
+					Provider:     activeProvider + " + " + ttsRes.ProviderID,
+					LatencyMs:    time.Since(tTurn0).Milliseconds(),
 				})
 			})
 
@@ -619,14 +630,15 @@ func (o *Orchestrator) runDialogueTurn(ctx context.Context, playerText string, e
 				seq++
 			}
 			o.pushHUD(HUDState{
-				Phase:      "speaking",
-				TargetName: npc.Name,
-				TargetID:   npc.ID,
-				Transcript: playerText,
-				Subtitle:   sentence,
-				Mood:       mood,
-				Provider:   activeProvider + " + " + ttsRes.ProviderID,
-				LatencyMs:  time.Since(tTurn0).Milliseconds(),
+				Phase:        "speaking",
+				TargetName:   npc.Name,
+				TargetGender: npc.Gender,
+				TargetID:     npc.ID,
+				Transcript:   playerText,
+				Subtitle:     sentence,
+				Mood:         mood,
+				Provider:     activeProvider + " + " + ttsRes.ProviderID,
+				LatencyMs:    time.Since(tTurn0).Milliseconds(),
 			})
 		}
 		// Signal EOF
@@ -651,6 +663,7 @@ func (o *Orchestrator) runDialogueTurn(ctx context.Context, playerText string, e
 		},
 	}, compactMessages)
 
+	var fallbackLine string
 	if err == nil {
 		activeProvider = res.ProviderID + "/" + res.Model
 		if rem := chunker.Flush(); rem != "" {
@@ -660,16 +673,17 @@ func (o *Orchestrator) runDialogueTurn(ctx context.Context, playerText string, e
 		ttsWg.Wait()
 	} else {
 		// Visible error + emergency fallback line so the NPC NEVER goes silently mute!
-		fallbackLine := emergencyFallbackLine(npc, playerText, cfg.Language)
+		fallbackLine = emergencyFallbackLine(npc, playerText, cfg.Language)
 		activeProvider = "fallback-local"
 		o.pushHUD(HUDState{
-			Phase:      "error",
-			TargetName: npc.Name,
-			TargetID:   npc.ID,
-			Transcript: playerText,
-			Subtitle:   fallbackLine,
-			ErrorText:  err.Error(),
-			LatencyMs:  time.Since(tTurn0).Milliseconds(),
+			Phase:        "error",
+			TargetName:   npc.Name,
+			TargetGender: npc.Gender,
+			TargetID:     npc.ID,
+			Transcript:   playerText,
+			Subtitle:     fallbackLine,
+			ErrorText:    err.Error(),
+			LatencyMs:    time.Since(tTurn0).Milliseconds(),
 		})
 		sentenceCh <- fallbackLine
 		close(sentenceCh)
@@ -680,9 +694,39 @@ func (o *Orchestrator) runDialogueTurn(ctx context.Context, playerText string, e
 	if cleanReply == "" {
 		cleanReply = totalSpoken.String()
 	}
+	if cleanReply == "" {
+		cleanReply = fallbackLine
+	}
 	mood := tags.Mood
 	if mood == "" {
 		mood = npc.CurrentMood
+	}
+
+	// Never hang stuck in "thinking" if TTS failed on every sentence: still show the subtitle + clear TTS error!
+	graceWait := 2600 * time.Millisecond
+	if spokenChunks.Load() == 0 && ctx.Err() == nil {
+		ttsErrMu.Lock()
+		tErr := lastTTSErr
+		ttsErrMu.Unlock()
+		if tErr == "" && err != nil {
+			tErr = err.Error()
+		}
+		if tErr == "" {
+			tErr = "nenhum provedor TTS respondeu"
+		}
+		o.pushHUD(HUDState{
+			Phase:        "error",
+			TargetName:   npc.Name,
+			TargetGender: npc.Gender,
+			TargetID:     npc.ID,
+			Transcript:   playerText,
+			Subtitle:     cleanReply,
+			Mood:         mood,
+			Provider:     activeProvider,
+			ErrorText:    "TTS: " + tErr,
+			LatencyMs:    time.Since(tTurn0).Milliseconds(),
+		})
+		graceWait = 4500 * time.Millisecond
 	}
 
 	if o.emitAction != nil && tags.Action != "" && tags.Action != "nenhuma" {
@@ -693,14 +737,18 @@ func (o *Orchestrator) runDialogueTurn(ctx context.Context, playerText string, e
 	o.p0Busy.Store(false)
 	go o.postTurnMemory(npc, playerText, cleanReply, mood, tags.Action, tags.Thought, snap.PlayerZone, time.Since(tTurn0).Milliseconds(), activeProvider)
 
-	// Return HUD to idle after subtitle grace window
-	go func() {
-		time.Sleep(2500 * time.Millisecond)
+	// Return HUD to idle after subtitle grace window (timestamp-guarded so we never clobber a newer turn)
+	turnStamp := o.CurrentHUD().UpdatedAt
+	go func(expectedStamp int64, wait time.Duration) {
+		time.Sleep(wait)
+		if o.p0Busy.Load() {
+			return
+		}
 		cur := o.CurrentHUD()
-		if cur.Phase == "speaking" || cur.Phase == "error" {
+		if cur.UpdatedAt == expectedStamp && (cur.Phase == "thinking" || cur.Phase == "speaking" || cur.Phase == "error") {
 			o.pushHUD(HUDState{Phase: "idle"})
 		}
-	}()
+	}(turnStamp, graceWait)
 }
 
 func (o *Orchestrator) buildCompactPrompt(cfg config.RuntimeConfig, npc memory.NPC, snap WorldSnapshot, mems []memory.MemoryItem, turns []memory.Turn, playerText string) []llm.Message {

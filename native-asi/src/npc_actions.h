@@ -6,6 +6,7 @@
 #include <mutex>
 #include <queue>
 #include <string>
+#include <unordered_map>
 
 namespace leonida::world {
 
@@ -33,6 +34,7 @@ struct QueuedAction {
 ActionKind parse_action_kind(const std::string& s);
 
 // State-machine executor for aligned NPC actions & real-time GTA VI 1.0.2.1 facial/gesture lip-sync.
+// Uses 100% verified 1.0.2.1 ViceHook/LeonidaVoices native signatures + DOES_ENTITY_EXIST guards + rate limits.
 class NpcActionExecutor {
 public:
     void init(const vise_host_api_v1* host);
@@ -40,37 +42,55 @@ public:
     void tick(const WorldScanner& scanner, const WorldSample& world, const audio::LipSyncState& lip);
 
 private:
-    bool invoke(uint64_t hash, vise_native_ctx_v1& ctx) const;
     uint64_t resolve(const char* name);
-    void face_and_look(const EntityHandle16& ped, const EntityHandle16& target, int duration_ms);
+    void face_entity_safe(const WorldScanner& scanner, const EntityHandle16& ped, const EntityHandle16& target, int duration_ms);
+    void play_scripted_clip(const WorldScanner& scanner, const EntityHandle16& ped, uint32_t dict, uint32_t clip, int duration_ms);
+    void request_and_play_gesture(const WorldScanner& scanner, uint32_t short_id, const EntityHandle16& ped, uint32_t dict, uint32_t clip, int duration_ms);
 
     const vise_host_api_v1* host_ = nullptr;
     bool resolved_ = false;
     uint64_t fn_turn_face_ = 0;
-    uint64_t fn_look_at_ = 0;
     uint64_t fn_follow_offset_ = 0;
+    uint64_t fn_keep_task_ = 0;
     uint64_t fn_enter_vehicle_ = 0;
     uint64_t fn_is_seat_free_ = 0;
     uint64_t fn_flee_ped_ = 0;
     uint64_t fn_combat_ped_ = 0;
     uint64_t fn_clear_tasks_ = 0;
     uint64_t fn_block_events_ = 0;
-    uint64_t fn_scenario_hash_ = 0;
     uint64_t fn_can_gesture_ = 0;
+    uint64_t fn_head_ik_ = 0;
     uint64_t fn_auto_lookat_ = 0;
-    uint64_t fn_apply_speech_gestures_ = 0;
-    uint64_t fn_reset_gestures_ = 0;
+    uint64_t fn_play_facial_ = 0;
     uint64_t fn_clear_facial_ = 0;
-    uint64_t fn_stop_ped_speaking_ = 0;
+    uint64_t fn_does_dict_exist_ = 0;
+    uint64_t fn_req_dict_ = 0;
+    uint64_t fn_has_dict_ = 0;
+    uint64_t fn_play_scripted_anim_ = 0;
+    uint64_t fn_is_ambient_playing_ = 0;
     uint64_t fn_stop_ambient_speech_ = 0;
-    uint64_t fn_play_ambient_speech_ = 0;
+    uint64_t fn_stop_ped_speaking_ = 0;
+
+    struct PendingAnim {
+        uint32_t short_id = 0;
+        uint32_t dict = 0;
+        uint32_t clip = 0;
+        int duration_ms = 2500;
+        uint64_t requested_at_ms = 0;
+    };
 
     std::mutex mu_;
     std::queue<QueuedAction> queue_;
+    PendingAnim pending_anim_{};
+    std::unordered_map<uint32_t, uint64_t> last_task_ms_;
+
     bool lip_session_active_ = false;
-    bool syllable_open_ = false;
+    bool lip_alternate_ = false;
     uint32_t lip_npc_id_ = 0;
-    int lip_look_refresh_ticks_ = 0;
+    uint64_t next_facial_ms_ = 0;
+    uint64_t last_dict_req_ms_ = 0;
+    uint64_t next_talk_gesture_ms_ = 0;
+    std::string active_mood_ = "neutro";
 };
 
 } // namespace leonida::world

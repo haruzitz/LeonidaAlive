@@ -9,7 +9,8 @@
 namespace leonida::world {
 
 namespace {
-constexpr float kPi = 3.14159265358979323846f;
+
+#include "peds_table.inc"
 
 inline vise_str_view_t sv(const char* s) {
     return vise_str_view_t{s, s ? std::strlen(s) : 0};
@@ -44,6 +45,71 @@ bool is_protagonist_model(uint64_t h) {
            h == 0xC2EF4E3028B7EF11ull || // player_zero
            h == 0x0D55AC9A19F4487Aull;   // player_one
 }
+
+std::string translate_ped_role_ptbr(const char* role, bool female) {
+    if (!role || !*role) return female ? "Moradora" : "Morador";
+    std::string r(role);
+    if (r.find("police") != std::string::npos || r.find("SWAT") != std::string::npos || r.find("sheriff") != std::string::npos) {
+        return "Policial";
+    }
+    if (r.find("security") != std::string::npos || r.find("guard") != std::string::npos || r.find("bouncer") != std::string::npos) {
+        return "Segurança";
+    }
+    if (r.find("biker") != std::string::npos) return "Motociclista";
+    if (r.find("tourist") != std::string::npos) return "Turista";
+    if (r.find("office") != std::string::npos || r.find("corporate") != std::string::npos) {
+        return female ? "Executiva" : "Executivo";
+    }
+    if (r.find("beach") != std::string::npos || r.find("swim") != std::string::npos) {
+        return "Banhista";
+    }
+    if (r.find("gym") != std::string::npos || r.find("sport") != std::string::npos || r.find("fitness") != std::string::npos) {
+        return "Atleta";
+    }
+    if (r.find("hip-hop") != std::string::npos || r.find("club") != std::string::npos || r.find("party") != std::string::npos) {
+        return female ? "Frequentadora da Noite" : "Frequentador da Noite";
+    }
+    if (r.find("service") != std::string::npos || r.find("staff") != std::string::npos) {
+        return female ? "Atendente" : "Funcionário";
+    }
+    if (r.find("worker") != std::string::npos || r.find("construction") != std::string::npos) {
+        return female ? "Trabalhadora" : "Trabalhador";
+    }
+    if (r.find("rural") != std::string::npos) {
+        return female ? "Moradora do Interior" : "Morador do Interior";
+    }
+    if (r.find("medic") != std::string::npos || r.find("paramedic") != std::string::npos) {
+        return female ? "Paramédica" : "Paramédico";
+    }
+    if (r.find("gang") != std::string::npos) {
+        return "Membro de Gangue";
+    }
+    return female ? "Moradora" : "Morador";
+}
+
+float compute_target_score(const ScannedNPC& n, uint32_t sticky_short_id) {
+    if (n.is_aimed) {
+        return -1000.0f + n.distance * 0.01f;
+    }
+    const bool is_sticky = (sticky_short_id != 0 && n.handle.short_id() == sticky_short_id);
+    const float sticky_mul = is_sticky ? 0.65f : 1.0f;
+
+    // Tier 1: Direct forward camera cone (cone_dot >= 0.55 within 16m)
+    if (n.cone_dot >= 0.55f && n.distance <= 16.0f) {
+        return n.distance * (2.05f - n.cone_dot) * sticky_mul;
+    }
+    // Tier 2: Peripheral front hemisphere (cone_dot >= 0.20 within 9m)
+    if (n.cone_dot >= 0.20f && n.distance <= 9.0f) {
+        return (20.0f + n.distance * (2.35f - n.cone_dot)) * sticky_mul;
+    }
+    // Tier 3: Very close side/back (<= 2.4m) — ONLY if nobody is in front!
+    if (n.distance <= 2.4f) {
+        return (60.0f + n.distance * (2.5f - n.cone_dot)) * sticky_mul;
+    }
+    // Out of conversational cone (still tracked in nearby list for ambient street simulation)
+    return 200.0f + n.distance - n.cone_dot * 4.0f;
+}
+
 } // namespace
 
 uint32_t joaat32(const char* s) {
@@ -62,36 +128,108 @@ uint32_t joaat32(const char* s) {
     return hash;
 }
 
-std::string weather_from_joaat32(uint32_t h) {
-    struct Entry { const char* key; const char* ptbr; };
-    static constexpr Entry kWeathers[] = {
-        {"sun",          "Ensolarado"},
-        {"sunny",        "Ensolarado"},
-        {"clear",        "Céu Limpo"},
-        {"extrasunny",   "Sol Forte"},
-        {"clouds",       "Parcialmente Nublado"},
-        {"cloudy",       "Nublado"},
-        {"overcast",     "Encoberto"},
-        {"drizzle",      "Garoa"},
-        {"rain",         "Chuva"},
-        {"hail",         "Granizo"},
-        {"thunder",      "Trovoadas"},
-        {"thunderstorm", "Tempestade"},
-        {"hurricane",    "Furacão Tropical"},
-        {"wind",         "Ventania"},
-        {"fog",          "Neblina"},
-        {"foggy",        "Nevoeiro"},
-        {"misty",        "Sereno"},
-        {"smog",         "Mormaço"},
-        {"snow",         "Frio Intenso"}
-    };
-    for (const auto& e : kWeathers) {
-        if (joaat32(e.key) == h) return e.ptbr;
+PedModelLookup lookup_ped_model(uint64_t model_hash) {
+    PedModelLookup out;
+    if (model_hash == 0) return out;
+
+    const auto* begin = std::begin(kPedModelTable);
+    const auto* end = std::end(kPedModelTable);
+    const auto* it = std::lower_bound(begin, end, model_hash, [](const PedModelMeta& e, uint64_t h) {
+        return e.model < h;
+    });
+    if (it != end && it->model == model_hash) {
+        out.found = true;
+        const bool fem = (it->gender == 'f' || it->gender == 'F');
+        out.gender = fem ? "female" : "male";
+        if (it->age == 'y') out.age_bracket = "young";
+        else if (it->age == 'o') out.age_bracket = "senior";
+        else out.age_bracket = "adult";
+        out.role = it->role ? it->role : "local";
+        out.role_ptbr = translate_ped_role_ptbr(it->role, fem);
+        out.named_story = it->named;
+        return out;
     }
-    return "Ensolarado";
+
+    // Balanced deterministic fallback when hash is unknown and native IS_PED_MALE isn't available
+    uint32_t folded = static_cast<uint32_t>(model_hash ^ (model_hash >> 32) ^ (model_hash >> 17));
+    bool fem = ((folded & 1u) != 0);
+    out.gender = fem ? "female" : "male";
+    out.role_ptbr = fem ? "Moradora" : "Morador";
+    return out;
 }
 
-// Binary-verified GTA VI 1.0.2.1 Leonida district coordinate anchors (from scarlett-1.0.2.1-assets)
+// GTA VI 1.0.2.1 weather table (including seasonal am_*_su / _w / _sp / _au hashes from Kerosene/ViceNET, MIT)
+std::string weather_from_joaat32(uint32_t h, float rain_level) {
+    struct Entry { const char* key; const char* ptbr; bool wet; };
+    static constexpr Entry kWeathers[] = {
+        {"sun", "Ensolarado", false}, {"sunny", "Ensolarado", false},
+        {"am_sunny", "Ensolarado", false}, {"am_sunny_su", "Ensolarado", false},
+        {"am_sunny_w", "Ensolarado", false}, {"am_sunny_sp", "Ensolarado", false}, {"am_sunny_au", "Ensolarado", false},
+        {"clear", "Céu Limpo", false}, {"extrasunny", "Sol Forte", false}, {"highpressure", "Céu Aberto", false},
+        {"am_clear", "Céu Limpo", false}, {"am_clear_cool", "Céu Limpo e Fresco", false},
+        {"am_clear_su", "Céu Limpo", false}, {"am_clear_cool_su", "Céu Limpo", false},
+        {"am_clear_w", "Céu Limpo", false}, {"am_clear_cooln_w", "Noite Fresca", false},
+        {"am_clear_sp", "Céu Limpo", false}, {"am_clear_au", "Céu Limpo", false}, {"am_clear_cool_au", "Céu Limpo", false},
+        {"am_highpressure", "Sol Forte", false}, {"am_highpressure_cool", "Tempo Firme", false},
+        {"am_highpressure_su", "Sol Forte", false}, {"am_highpressure_w", "Tempo Firme", false},
+        {"am_highpressure_sp", "Tempo Firme", false}, {"am_highpressure_au", "Tempo Firme", false},
+        {"clouds", "Nublado", false}, {"cloudy", "Nublado", false}, {"overcast", "Encoberto", false}, {"overcastdark", "Céu Carregado", false},
+        {"am_scattered_clouds", "Poucas Nuvens", false}, {"am_scattered_clouds_su", "Poucas Nuvens", false},
+        {"am_scattered_cool_clouds_su", "Poucas Nuvens", false}, {"am_scattered_clouds_w", "Poucas Nuvens", false},
+        {"am_scattered_clouds_sp", "Poucas Nuvens", false}, {"am_scattered_clouds_au", "Poucas Nuvens", false},
+        {"am_clouds", "Nublado", false}, {"am_clouds_su", "Nublado", false}, {"am_clouds_sp", "Nublado", false}, {"am_clouds_au", "Nublado", false},
+        {"am_mixed", "Parcialmente Nublado", false}, {"am_mixed_heavy", "Muitas Nuvens", false},
+        {"am_mixed_su", "Parcialmente Nublado", false}, {"am_mixed_cool_su", "Parcialmente Nublado", false},
+        {"am_mixed_heavy_su", "Muitas Nuvens", false}, {"am_mixed_w", "Parcialmente Nublado", false},
+        {"am_mixed_sp", "Parcialmente Nublado", false}, {"am_mixed_au", "Parcialmente Nublado", false}, {"am_mixed_heavy_au", "Muitas Nuvens", false},
+        {"am_overcast", "Encoberto", false}, {"am_overcast_light", "Encoberto Leve", false}, {"am_overcast_bright", "Encoberto Claro", false},
+        {"am_overcast_su", "Encoberto", false}, {"am_overcast_bright_su", "Encoberto Claro", false},
+        {"am_overcast_au", "Encoberto", false}, {"am_overcast_bright_au", "Encoberto Claro", false},
+        {"am_convection", "Nuvens de Tempestade", false}, {"am_convection_su", "Nuvens de Tempestade", false},
+        {"am_convection_w", "Nuvens de Tempestade", false}, {"am_convection_sp", "Nuvens de Tempestade", false}, {"am_convection_au", "Nuvens de Tempestade", false},
+        {"drizzle", "Garoa", true}, {"am_drizzle", "Garoa", true}, {"am_drizzle_su", "Garoa", true},
+        {"am_drizzle_w", "Garoa", true}, {"am_drizzle_sp", "Garoa", true}, {"am_drizzle_au", "Garoa", true},
+        {"shower", "Pancadas de Chuva", true}, {"am_shower", "Pancadas de Chuva", true},
+        {"am_shower_su", "Pancadas de Chuva", true}, {"am_shower_sp", "Pancadas de Chuva", true},
+        {"am_shower_w", "Pancadas de Chuva", true}, {"am_shower_au", "Pancadas de Chuva", true},
+        {"am_heavyshowera", "Chuva Forte", true}, {"am_heavyshowerb", "Chuva Forte", true},
+        {"am_heavyshowera_su", "Chuva Forte", true}, {"am_heavyshowerb_su", "Chuva Forte", true},
+        {"rain", "Chuva", true}, {"am_rain", "Chuva", true}, {"am_heavyrain", "Temporal", true},
+        {"am_rain_su", "Chuva", true}, {"am_heavyrain_su", "Temporal", true},
+        {"am_rain_sp", "Chuva", true}, {"am_heavyrain_sp", "Temporal", true},
+        {"am_rain_au", "Chuva", true}, {"am_heavyrain_au", "Temporal", true},
+        {"hail", "Granizo", true},
+        {"thunder", "Trovoadas", true}, {"thunderstorm", "Tempestade", true},
+        {"am_thunder", "Trovoadas", true}, {"am_thunder_lightning", "Raios e Trovões", true}, {"am_thunder_storm", "Tempestade", true},
+        {"am_thunder_su", "Trovoadas", true}, {"am_thunder_lightning_su", "Raios e Trovões", true}, {"am_thunder_storm_su", "Tempestade", true},
+        {"am_thunder_au", "Trovoadas", true}, {"am_thunder_lightning_au", "Raios e Trovões", true}, {"am_thunder_storm_au", "Tempestade", true},
+        {"am_tropical_storm", "Tempestade Tropical", true}, {"am_tropical_storm_su", "Tempestade Tropical", true}, {"am_tropical_storm_au", "Tempestade Tropical", true},
+        {"hurricane", "Furacão Tropical", true}, {"am_hurricane", "Furacão Tropical", true}, {"am_hurricane_au", "Furacão Tropical", true},
+        {"wind", "Ventania", false}, {"sandstorm", "Ventania com Areia", false},
+        {"fog", "Neblina", false}, {"foggy", "Nevoeiro", false}, {"misty", "Sereno", false}, {"smog", "Mormaço", false},
+        {"am_haze", "Mormaço", false}, {"am_haze_su", "Mormaço", false}, {"am_veryhaze", "Mormaço Denso", false}, {"am_veryhaze_su", "Mormaço Denso", false},
+        {"am_misty", "Sereno", false}, {"am_misty_su", "Sereno", false}, {"am_misty_w", "Sereno", false}, {"am_misty_sp", "Sereno", false}, {"am_misty_au", "Sereno", false},
+        {"am_fog", "Neblina", false}, {"am_veryfoggy", "Nevoeiro Denso", false}, {"am_seafog", "Névoa Marítima", false},
+        {"am_fog_w", "Neblina", false}, {"am_fog_sp", "Neblina", false}, {"am_fog_au", "Neblina", false},
+        {"snow", "Frio Intenso", false}
+    };
+    const char* label = "Ensolarado";
+    bool wet = false;
+    for (const auto& e : kWeathers) {
+        if (joaat32(e.key) == h) {
+            label = e.ptbr;
+            wet = e.wet;
+            break;
+        }
+    }
+    if (rain_level >= 0.0f) {
+        if (rain_level < 0.05f && wet) return "Nublado";
+        if (rain_level >= 0.45f && !wet) return "Temporal";
+        if (rain_level >= 0.06f && !wet) return "Chuva";
+    }
+    return label;
+}
+
 std::string resolve_leonida_zone(float x, float y) {
     struct District { const char* name; float x; float y; float radius_bias; };
     static constexpr District kDistricts[] = {
@@ -153,6 +291,27 @@ std::string deterministic_npc_name(const std::string& signature, const std::stri
     return std::string(first) + " " + last;
 }
 
+int select_and_rank_targets(std::vector<ScannedNPC>& nearby, uint32_t sticky_short_id) {
+    if (nearby.empty()) return -1;
+    for (auto& n : nearby) {
+        n.target_score = compute_target_score(n, sticky_short_id);
+    }
+    std::sort(nearby.begin(), nearby.end(), [](const ScannedNPC& a, const ScannedNPC& b) {
+        if (std::fabs(a.target_score - b.target_score) > 0.001f) {
+            return a.target_score < b.target_score;
+        }
+        return a.distance < b.distance;
+    });
+    if (nearby.size() > 12) {
+        nearby.resize(12);
+    }
+    // Only select a conversational target if they passed Tier 1, Tier 2, or Tier 3 (< 100.0f)
+    if (nearby[0].target_score < 100.0f) {
+        return 0;
+    }
+    return -1;
+}
+
 void WorldScanner::init(const vise_host_api_v1* host) {
     host_ = host;
     resolved_ = false;
@@ -184,72 +343,177 @@ uint64_t WorldScanner::resolve(const char* name) {
     return 0;
 }
 
-bool WorldScanner::invoke(uint64_t hash, vise_native_ctx_v1& ctx) const {
+bool WorldScanner::safe_invoke(uint64_t hash, vise_native_ctx_v1& ctx, const char* debug_name) const {
     if (!host_ || !host_->invoke_native || hash == 0) return false;
+    {
+        std::lock_guard<std::mutex> lk(cache_mu_);
+        if (std::find(dead_natives_.begin(), dead_natives_.end(), hash) != dead_natives_.end()) {
+            return false;
+        }
+    }
     ctx.size = sizeof(vise_native_ctx_v1);
-    return host_->invoke_native(host_->ctx, hash, &ctx) == VISE_OK;
+    int32_t rc = host_->invoke_native(host_->ctx, hash, &ctx);
+    if (rc == VISE_OK) return true;
+
+    // Circuit breaker: if a native trampoline ever faults in VISE, disable that native hash immediately
+    {
+        std::lock_guard<std::mutex> lk(cache_mu_);
+        if (std::find(dead_natives_.begin(), dead_natives_.end(), hash) == dead_natives_.end()) {
+            dead_natives_.push_back(hash);
+            if (host_->log) {
+                char msg[192];
+                std::snprintf(msg, sizeof(msg), "[LeonidaAlive] Circuit-breaker desativou native 0x%016llX (%s) rc=%d",
+                    static_cast<unsigned long long>(hash), debug_name ? debug_name : "?", rc);
+                host_->log(host_->ctx, VISE_LOG_WARN, sv(msg));
+            }
+        }
+    }
+    return false;
+}
+
+bool WorldScanner::does_entity_exist(const EntityHandle16& ent) const {
+    if (!ent.valid()) return false;
+    if (!fn_does_exist_) return false;
+    vise_native_ctx_v1 ctx{};
+    ctx.arg_count = 2;
+    ctx.args[0] = ent.lo;
+    ctx.args[1] = ent.hi;
+    return safe_invoke(fn_does_exist_, ctx, "DOES_ENTITY_EXIST") && ctx.return_count >= 1 && ctx.returns[0] != 0;
+}
+
+bool WorldScanner::is_protected_ped(const EntityHandle16& ped) const {
+    if (!does_entity_exist(ped)) return true;
+    if (fn_entity_model_) {
+        vise_native_ctx_v1 mc{};
+        mc.arg_count = 2;
+        mc.args[0] = ped.lo;
+        mc.args[1] = ped.hi;
+        if (safe_invoke(fn_entity_model_, mc, "GET_ENTITY_MODEL") && mc.return_count >= 1) {
+            if (is_protagonist_model(mc.returns[0])) return true;
+            PedModelLookup lk = lookup_ped_model(mc.returns[0]);
+            if (lk.found && lk.named_story) return true;
+        }
+    }
+    if (fn_is_mission_entity_) {
+        vise_native_ctx_v1 me{};
+        me.arg_count = 2;
+        me.args[0] = ped.lo;
+        me.args[1] = ped.hi;
+        if (safe_invoke(fn_is_mission_entity_, me, "IS_ENTITY_A_MISSION_ENTITY") && me.return_count >= 1 && me.returns[0] != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool WorldScanner::is_ped_male_cached(uint32_t short_id, const EntityHandle16& ped) const {
+    {
+        std::lock_guard<std::mutex> lk(cache_mu_);
+        for (const auto& n : last_nearby_) {
+            if (n.handle.short_id() == short_id || n.handle == ped) {
+                return n.gender != "female";
+            }
+        }
+    }
+    if (does_entity_exist(ped) && fn_entity_model_) {
+        vise_native_ctx_v1 mc{};
+        mc.arg_count = 2;
+        mc.args[0] = ped.lo;
+        mc.args[1] = ped.hi;
+        if (safe_invoke(fn_entity_model_, mc, "GET_ENTITY_MODEL") && mc.return_count >= 1) {
+            PedModelLookup lk = lookup_ped_model(mc.returns[0]);
+            if (lk.found) return lk.gender != "female";
+        }
+    }
+    if (does_entity_exist(ped) && fn_is_ped_male_) {
+        vise_native_ctx_v1 ctx{};
+        ctx.arg_count = 2;
+        ctx.args[0] = ped.lo;
+        ctx.args[1] = ped.hi;
+        if (safe_invoke(fn_is_ped_male_, ctx, "IS_PED_MALE") && ctx.return_count >= 1) {
+            return ctx.returns[0] != 0;
+        }
+    }
+    return true;
 }
 
 bool WorldScanner::get_entity_coords(const EntityHandle16& ent, audio::Vec3& out) const {
-    if (!ent.valid() || !fn_entity_coords_) return false;
+    if (!does_entity_exist(ent) || !fn_entity_coords_) return false;
     vise_native_ctx_v1 ctx{};
     ctx.arg_count = 3;
     ctx.args[0] = ent.lo;
     ctx.args[1] = ent.hi;
-    ctx.args[2] = 1;
-    if (!invoke(fn_entity_coords_, ctx) || ctx.return_count < 2) return false;
+    ctx.args[2] = 0; // alive check = FALSE (matches LeonidaVoices coords())
+    if (!safe_invoke(fn_entity_coords_, ctx, "GET_ENTITY_COORDS") || ctx.return_count < 2) return false;
     unpack_v3(ctx.returns, out);
-    return true;
+    return std::isfinite(out.x) && std::isfinite(out.y) && std::isfinite(out.z);
 }
 
 bool WorldScanner::get_ped_head_coords(const EntityHandle16& ped, audio::Vec3& out) const {
-    if (!ped.valid()) return false;
-    if (fn_ped_bone_coords_) {
-        vise_native_ctx_v1 ctx{};
-        ctx.arg_count = 5;
-        ctx.args[0] = ped.lo;
-        ctx.args[1] = ped.hi;
-        ctx.args[2] = 31086; // SKEL_Head
-        pack_v3(&ctx.args[3], 0.0f, 0.0f, 0.0f);
-        if (invoke(fn_ped_bone_coords_, ctx) && ctx.return_count >= 2) {
-            unpack_v3(ctx.returns, out);
-            return true;
-        }
-    }
-    return get_entity_coords(ped, out);
+    // Safe mouth offset (+0.62m Z over ped root) — 100% avoids LOD/unloaded skeleton bone crashes!
+    if (!get_entity_coords(ped, out)) return false;
+    out.z += 0.62f;
+    return true;
 }
 
 EntityHandle16 WorldScanner::find_by_short_id(uint32_t short_id) const {
     if (short_id == 0) return {};
-    std::lock_guard<std::mutex> lk(cache_mu_);
-    for (const auto& n : last_nearby_) {
-        if (n.handle.short_id() == short_id) return n.handle;
+    EntityHandle16 found{};
+    {
+        std::lock_guard<std::mutex> lk(cache_mu_);
+        for (const auto& n : last_nearby_) {
+            if (n.handle.short_id() == short_id) {
+                found = n.handle;
+                break;
+            }
+        }
     }
+    if (found.valid() && does_entity_exist(found)) return found;
     return {};
 }
 
 EntityHandle16 WorldScanner::find_by_signature(const std::string& sig) const {
     if (sig.empty()) return {};
-    std::lock_guard<std::mutex> lk(cache_mu_);
-    for (const auto& n : last_nearby_) {
-        if (n.signature == sig) return n.handle;
+    EntityHandle16 found{};
+    {
+        std::lock_guard<std::mutex> lk(cache_mu_);
+        for (const auto& n : last_nearby_) {
+            if (n.signature == sig) {
+                found = n.handle;
+                break;
+            }
+        }
     }
+    if (found.valid() && does_entity_exist(found)) return found;
     return {};
 }
 
-EntityHandle16 WorldScanner::find_player_or_nearby_vehicle(const WorldSample& world) const {
-    if (!world.player_ped.valid()) return {};
+int WorldScanner::get_vehicle_max_passengers(const EntityHandle16& veh) const {
+    if (!does_entity_exist(veh) || !fn_veh_max_pass_) return 3;
+    vise_native_ctx_v1 ctx{};
+    ctx.arg_count = 2;
+    ctx.args[0] = veh.lo;
+    ctx.args[1] = veh.hi;
+    if (safe_invoke(fn_veh_max_pass_, ctx, "GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS") && ctx.return_count >= 1) {
+        int m = static_cast<int>(ctx.returns[0]);
+        if (m >= 1 && m <= 12) return m;
+    }
+    return 3;
+}
 
-    // 1. Player's active vehicle via verified 1.0.2.1 PED::GET_VEHICLE_PED_IS_USING (h,b->h)
+EntityHandle16 WorldScanner::find_player_or_nearby_vehicle(const WorldSample& world) const {
+    if (!does_entity_exist(world.player_ped)) return {};
+
+    // 1. Player's active vehicle via verified 1.0.2.1 PED::GET_VEHICLE_PED_IS_USING (h,b->h = 3 slots)
     if (fn_veh_ped_using_) {
         vise_native_ctx_v1 ctx{};
         ctx.arg_count = 3;
         ctx.args[0] = world.player_ped.lo;
         ctx.args[1] = world.player_ped.hi;
         ctx.args[2] = 0;
-        if (invoke(fn_veh_ped_using_, ctx) && ctx.return_count >= 2) {
+        if (safe_invoke(fn_veh_ped_using_, ctx, "GET_VEHICLE_PED_IS_USING") && ctx.return_count >= 2) {
             EntityHandle16 veh{ctx.returns[0], ctx.returns[1]};
-            if (veh.valid()) return veh;
+            if (does_entity_exist(veh)) return veh;
         }
     }
 
@@ -259,7 +523,7 @@ EntityHandle16 WorldScanner::find_player_or_nearby_vehicle(const WorldSample& wo
         vise_native_ctx_v1 cset{};
         cset.arg_count = 1;
         cset.args[0] = 1;
-        if (invoke(fn_create_itemset_, cset) && cset.return_count >= 1) {
+        if (safe_invoke(fn_create_itemset_, cset, "CREATE_ITEMSET") && cset.return_count >= 1) {
             int32_t set_id = static_cast<int32_t>(cset.returns[0]);
             EntityHandle16 best{};
             float best_d2 = 1e9f;
@@ -270,26 +534,26 @@ EntityHandle16 WorldScanner::find_player_or_nearby_vehicle(const WorldSample& wo
             near_ctx.args[2] = pack_f32(18.0f);
             near_ctx.args[3] = static_cast<uint64_t>(set_id);
             near_ctx.args[4] = 2; // vehicles
-            if (invoke(fn_entities_near_pt_, near_ctx)) {
+            if (safe_invoke(fn_entities_near_pt_, near_ctx, "_GET_ENTITIES_NEAR_POINT")) {
                 vise_native_ctx_v1 sz{};
                 sz.arg_count = 1;
                 sz.args[0] = static_cast<uint64_t>(set_id);
-                if (invoke(fn_get_itemset_size_, sz) && sz.return_count >= 1) {
+                if (safe_invoke(fn_get_itemset_size_, sz, "GET_ITEMSET_SIZE") && sz.return_count >= 1) {
                     int count = std::min(static_cast<int>(sz.returns[0]), 24);
                     for (int i = 0; i < count; ++i) {
                         vise_native_ctx_v1 gi{};
                         gi.arg_count = 2;
                         gi.args[0] = static_cast<uint64_t>(i);
                         gi.args[1] = static_cast<uint64_t>(set_id);
-                        if (!invoke(fn_get_indexed_item_, gi) || gi.return_count < 1) continue;
+                        if (!safe_invoke(fn_get_indexed_item_, gi, "GET_INDEXED_ITEM_IN_ITEMSET") || gi.return_count < 1) continue;
 
                         vise_native_ctx_v1 gv{};
                         gv.arg_count = 1;
                         gv.args[0] = gi.returns[0];
-                        if (!invoke(fn_veh_from_item_, gv) || gv.return_count < 2) continue;
+                        if (!safe_invoke(fn_veh_from_item_, gv, "_GET_VEHICLE_FROM_INDEXED_ITEM") || gv.return_count < 2) continue;
                         EntityHandle16 v{gv.returns[0], gv.returns[1]};
                         audio::Vec3 vp{};
-                        if (v.valid() && get_entity_coords(v, vp)) {
+                        if (does_entity_exist(v) && get_entity_coords(v, vp)) {
                             float dx = vp.x - world.player_pos.x;
                             float dy = vp.y - world.player_pos.y;
                             float d2 = dx * dx + dy * dy;
@@ -304,12 +568,12 @@ EntityHandle16 WorldScanner::find_player_or_nearby_vehicle(const WorldSample& wo
             vise_native_ctx_v1 dset{};
             dset.arg_count = 1;
             dset.args[0] = static_cast<uint64_t>(set_id);
-            invoke(fn_destroy_itemset_, dset);
+            safe_invoke(fn_destroy_itemset_, dset, "DESTROY_ITEMSET");
             if (best.valid()) return best;
         }
     }
 
-    // 3. Fallback VEHICLE::GET_CLOSEST_VEHICLE (v3,f32,u64,i32->h)
+    // 3. Fallback VEHICLE::GET_CLOSEST_VEHICLE (v3,f32,u64,i32->h = 5 slots)
     if (fn_closest_veh_) {
         vise_native_ctx_v1 ctx{};
         ctx.arg_count = 5;
@@ -317,28 +581,34 @@ EntityHandle16 WorldScanner::find_player_or_nearby_vehicle(const WorldSample& wo
         ctx.args[2] = pack_f32(18.0f);
         ctx.args[3] = 0;
         ctx.args[4] = 70;
-        if (invoke(fn_closest_veh_, ctx) && ctx.return_count >= 2) {
-            return EntityHandle16{ctx.returns[0], ctx.returns[1]};
+        if (safe_invoke(fn_closest_veh_, ctx, "GET_CLOSEST_VEHICLE") && ctx.return_count >= 2) {
+            EntityHandle16 v{ctx.returns[0], ctx.returns[1]};
+            if (does_entity_exist(v)) return v;
         }
     }
     return {};
 }
 
-WorldSample WorldScanner::sample() {
+WorldSample WorldScanner::sample(uint32_t sticky_target_short_id) {
     WorldSample s;
     if (!host_) return s;
 
     if (!resolved_) {
         fn_player_ped_id_    = resolve("PLAYER::PLAYER_PED_ID");
-        fn_player_id_        = resolve("PLAYER::PLAYER_ID");
+        fn_player_index_     = resolve("PLAYER::GET_PLAYER_INDEX");
         fn_wanted_level_     = resolve("PLAYER::GET_PLAYER_WANTED_LEVEL");
         fn_aimed_entity_     = resolve("PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT");
-        fn_cam_coord_        = resolve("CAMERA::GET_GAMEPLAY_CAM_COORD");
-        fn_cam_rot_          = resolve("CAMERA::GET_GAMEPLAY_CAM_ROT");
+        fn_is_aiming_at_     = resolve("PLAYER::IS_PLAYER_FREE_AIMING_AT_ENTITY");
+        fn_cam_coord_        = resolve("CAMERA::GET_FINAL_RENDERED_CAM_COORD");
+        if (!fn_cam_coord_) fn_cam_coord_ = resolve("CAMERA::GET_GAMEPLAY_CAM_COORD");
+        fn_does_exist_       = resolve("ENTITY::DOES_ENTITY_EXIST");
         fn_entity_coords_    = resolve("ENTITY::GET_ENTITY_COORDS");
+        fn_entity_fwd_       = resolve("ENTITY::GET_ENTITY_FORWARD_VECTOR");
         fn_entity_model_     = resolve("ENTITY::GET_ENTITY_MODEL");
         fn_is_entity_ped_    = resolve("ENTITY::IS_ENTITY_A_PED");
+        fn_is_entity_veh_    = resolve("ENTITY::IS_ENTITY_A_VEHICLE");
         fn_is_entity_visible_= resolve("ENTITY::IS_ENTITY_VISIBLE");
+        fn_is_mission_entity_= resolve("ENTITY::IS_ENTITY_A_MISSION_ENTITY");
         fn_create_itemset_   = resolve("ITEMSETS::CREATE_ITEMSET");
         fn_destroy_itemset_  = resolve("ITEMSETS::DESTROY_ITEMSET");
         fn_get_itemset_size_ = resolve("ITEMSETS::GET_ITEMSET_SIZE");
@@ -347,64 +617,105 @@ WorldSample WorldScanner::sample() {
         fn_ped_from_item_    = resolve("MISC::_GET_PED_FROM_INDEXED_ITEM");
         fn_veh_from_item_    = resolve("MISC::_GET_VEHICLE_FROM_INDEXED_ITEM");
         fn_closest_ped_      = resolve("PED::GET_CLOSEST_PED");
-        fn_ped_bone_coords_  = resolve("PED::GET_PED_BONE_COORDS");
         fn_is_ped_human_     = resolve("PED::IS_PED_HUMAN");
         fn_is_ped_player_    = resolve("PED::IS_PED_A_PLAYER");
         fn_is_ped_male_      = resolve("PED::IS_PED_MALE");
         fn_is_ped_dead_      = resolve("PED::IS_PED_DEAD_OR_DYING");
         fn_is_ped_in_veh_    = resolve("PED::IS_PED_IN_ANY_VEHICLE");
         fn_is_ped_shooting_  = resolve("PED::IS_PED_SHOOTING");
+        fn_is_ped_melee_     = resolve("PED::IS_PED_IN_MELEE_COMBAT");
         fn_veh_ped_using_    = resolve("PED::GET_VEHICLE_PED_IS_USING");
+        fn_veh_max_pass_     = resolve("VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS");
         fn_closest_veh_      = resolve("VEHICLE::GET_CLOSEST_VEHICLE");
         fn_clock_hours_      = resolve("CLOCK::GET_CLOCK_HOURS");
         fn_clock_minutes_    = resolve("CLOCK::GET_CLOCK_MINUTES");
+        fn_curr_weather_     = resolve("MISC::GET_CURR_WEATHER_STATE");
         fn_prev_weather_     = resolve("MISC::GET_PREV_WEATHER_TYPE_HASH_NAME");
         fn_next_weather_     = resolve("MISC::GET_NEXT_WEATHER_TYPE_HASH_NAME");
-        resolved_ = (fn_player_ped_id_ != 0);
+        fn_rain_level_       = resolve("MISC::GET_RAIN_LEVEL");
+        resolved_ = (fn_player_ped_id_ != 0 && fn_does_exist_ != 0);
     }
 
     if (fn_player_ped_id_) {
         vise_native_ctx_v1 ctx{};
-        if (invoke(fn_player_ped_id_, ctx) && ctx.return_count >= 2) {
+        if (safe_invoke(fn_player_ped_id_, ctx, "PLAYER_PED_ID") && ctx.return_count >= 2) {
             s.player_ped.lo = ctx.returns[0];
             s.player_ped.hi = ctx.returns[1];
         }
     }
-    if (!s.player_ped.valid()) return s;
+    if (!does_entity_exist(s.player_ped)) return s;
 
-    get_entity_coords(s.player_ped, s.player_pos);
+    if (!get_entity_coords(s.player_ped, s.player_pos)) return s;
     s.zone = resolve_leonida_zone(s.player_pos.x, s.player_pos.y);
 
-    // Real GTA VI 1.0.2.1 weather hash lookup
-    if (fn_prev_weather_) {
-        vise_native_ctx_v1 wx{};
-        if (invoke(fn_prev_weather_, wx) && wx.return_count >= 1 && wx.returns[0] != 0) {
-            s.weather = weather_from_joaat32(static_cast<uint32_t>(wx.returns[0]));
-        } else if (fn_next_weather_ && invoke(fn_next_weather_, wx) && wx.return_count >= 1 && wx.returns[0] != 0) {
-            s.weather = weather_from_joaat32(static_cast<uint32_t>(wx.returns[0]));
+    // Real GTA VI 1.0.2.1 weather + rain level lookup (LeonidaVoices world.inc pattern)
+    float rain = -1.0f;
+    if (fn_rain_level_) {
+        vise_native_ctx_v1 rc{};
+        if (safe_invoke(fn_rain_level_, rc, "GET_RAIN_LEVEL") && rc.return_count >= 1) {
+            float rv = 0.0f;
+            std::memcpy(&rv, &rc.returns[0], 4);
+            if (std::isfinite(rv) && rv >= 0.0f && rv <= 1.0f) rain = rv;
         }
+    }
+    uint32_t weather_hash = 0;
+    if (fn_curr_weather_) {
+        alignas(16) uint64_t wp[2]{};
+        alignas(16) uint64_t wn[2]{};
+        alignas(16) float wm[4]{};
+        vise_native_ctx_v1 wc{};
+        wc.arg_count = 3;
+        wc.args[0] = reinterpret_cast<uint64_t>(wp);
+        wc.args[1] = reinterpret_cast<uint64_t>(wn);
+        wc.args[2] = reinterpret_cast<uint64_t>(wm);
+        if (safe_invoke(fn_curr_weather_, wc, "GET_CURR_WEATHER_STATE")) {
+            bool mix_ok = std::isfinite(wm[0]) && wm[0] >= 0.0f && wm[0] <= 1.0f;
+            weather_hash = static_cast<uint32_t>((mix_ok && wm[0] >= 0.5f && wn[0] != 0) ? wn[0] : wp[0]);
+        }
+    }
+    if (weather_hash == 0 && fn_prev_weather_) {
+        vise_native_ctx_v1 wx{};
+        if (safe_invoke(fn_prev_weather_, wx, "GET_PREV_WEATHER_TYPE_HASH_NAME") && wx.return_count >= 1 && wx.returns[0] != 0) {
+            weather_hash = static_cast<uint32_t>(wx.returns[0]);
+        } else if (fn_next_weather_ && safe_invoke(fn_next_weather_, wx, "GET_NEXT_WEATHER_TYPE_HASH_NAME") && wx.return_count >= 1 && wx.returns[0] != 0) {
+            weather_hash = static_cast<uint32_t>(wx.returns[0]);
+        }
+    }
+    if (weather_hash != 0) {
+        s.weather = weather_from_joaat32(weather_hash, rain);
     }
 
+    // Camera forward vector without radian/degree ambiguity (LeonidaVoices pickTarget() method):
+    // 3rd person: normalized(player_pos - final_cam_pos); 1st person: GET_ENTITY_FORWARD_VECTOR(player_ped).
+    bool have_cam = false;
     if (fn_cam_coord_) {
         vise_native_ctx_v1 ctx{};
-        if (invoke(fn_cam_coord_, ctx) && ctx.return_count >= 2) {
+        if (safe_invoke(fn_cam_coord_, ctx, "GET_FINAL_RENDERED_CAM_COORD") && ctx.return_count >= 2) {
             unpack_v3(ctx.returns, s.cam_pos);
+            have_cam = std::isfinite(s.cam_pos.x) && std::isfinite(s.cam_pos.y);
         }
-    } else {
-        s.cam_pos = s.player_pos;
     }
-    if (fn_cam_rot_) {
-        vise_native_ctx_v1 ctx{};
-        ctx.arg_count = 1;
-        ctx.args[0] = 2; // ROT_ORDER_ZYX
-        if (invoke(fn_cam_rot_, ctx) && ctx.return_count >= 2) {
-            audio::Vec3 rot{};
-            unpack_v3(ctx.returns, rot);
-            s.cam_heading_deg = rot.z;
-            float rad = rot.z * (kPi / 180.0f);
-            s.cam_fwd_x = -std::sin(rad);
-            s.cam_fwd_y = std::cos(rad);
+    if (!have_cam) s.cam_pos = s.player_pos;
+
+    float fx = s.player_pos.x - s.cam_pos.x;
+    float fy = s.player_pos.y - s.cam_pos.y;
+    float flen = std::sqrt(fx * fx + fy * fy);
+    if (flen < 0.55f && fn_entity_fwd_) {
+        vise_native_ctx_v1 fc{};
+        fc.arg_count = 2;
+        fc.args[0] = s.player_ped.lo;
+        fc.args[1] = s.player_ped.hi;
+        if (safe_invoke(fn_entity_fwd_, fc, "GET_ENTITY_FORWARD_VECTOR") && fc.return_count >= 2) {
+            audio::Vec3 fv{};
+            unpack_v3(fc.returns, fv);
+            fx = fv.x;
+            fy = fv.y;
+            flen = std::sqrt(fx * fx + fy * fy);
         }
+    }
+    if (flen > 0.001f) {
+        s.cam_fwd_x = fx / flen;
+        s.cam_fwd_y = fy / flen;
     }
 
     if (fn_is_ped_shooting_) {
@@ -412,66 +723,83 @@ WorldSample WorldScanner::sample() {
         ctx.arg_count = 2;
         ctx.args[0] = s.player_ped.lo;
         ctx.args[1] = s.player_ped.hi;
-        if (invoke(fn_is_ped_shooting_, ctx) && ctx.return_count >= 1) {
+        if (safe_invoke(fn_is_ped_shooting_, ctx, "IS_PED_SHOOTING") && ctx.return_count >= 1) {
             s.player_shooting = (ctx.returns[0] != 0);
         }
     }
-    if (fn_player_id_ && fn_wanted_level_) {
-        vise_native_ctx_v1 pid{};
-        if (invoke(fn_player_id_, pid) && pid.return_count >= 1) {
-            vise_native_ctx_v1 wl{};
-            wl.arg_count = 1;
-            wl.args[0] = pid.returns[0];
-            if (invoke(fn_wanted_level_, wl) && wl.return_count >= 1) {
-                s.wanted_level = static_cast<int>(wl.returns[0]);
-            }
+    if (fn_is_ped_melee_) {
+        vise_native_ctx_v1 ctx{};
+        ctx.arg_count = 2;
+        ctx.args[0] = s.player_ped.lo;
+        ctx.args[1] = s.player_ped.hi;
+        if (safe_invoke(fn_is_ped_melee_, ctx, "IS_PED_IN_MELEE_COMBAT") && ctx.return_count >= 1) {
+            s.player_melee = (ctx.returns[0] != 0);
+        }
+    }
+
+    // Verified GTA VI 1.0.2.1 signature: GET_PLAYER_WANTED_LEVEL(Entity playerPed) -> 2 slots!
+    if (fn_wanted_level_) {
+        vise_native_ctx_v1 wl{};
+        wl.arg_count = 2;
+        wl.args[0] = s.player_ped.lo;
+        wl.args[1] = s.player_ped.hi;
+        if (safe_invoke(fn_wanted_level_, wl, "GET_PLAYER_WANTED_LEVEL") && wl.return_count >= 1) {
+            int w = static_cast<int>(wl.returns[0]);
+            if (w >= 0 && w <= 6) s.wanted_level = w;
         }
     }
 
     if (fn_clock_hours_ && fn_clock_minutes_) {
         vise_native_ctx_v1 ch{}, cm{};
         int hh = 12, mm = 0;
-        if (invoke(fn_clock_hours_, ch) && ch.return_count >= 1) hh = static_cast<int>(ch.returns[0]);
-        if (invoke(fn_clock_minutes_, cm) && cm.return_count >= 1) mm = static_cast<int>(cm.returns[0]);
+        if (safe_invoke(fn_clock_hours_, ch, "GET_CLOCK_HOURS") && ch.return_count >= 1) hh = static_cast<int>(ch.returns[0]);
+        if (safe_invoke(fn_clock_minutes_, cm, "GET_CLOCK_MINUTES") && cm.return_count >= 1) mm = static_cast<int>(cm.returns[0]);
         char tbuf[16];
-        std::snprintf(tbuf, sizeof(tbuf), "%02d:%02d", hh % 24, mm % 60);
+        std::snprintf(tbuf, sizeof(tbuf), "%02d:%02d", ((hh % 24) + 24) % 24, ((mm % 60) + 60) % 60);
         s.game_time = tbuf;
     }
 
     EntityHandle16 aimed{};
-    if (fn_player_id_ && fn_aimed_entity_) {
+    int player_idx = 0;
+    bool have_pidx = false;
+    if (fn_player_index_) {
         vise_native_ctx_v1 pid{};
-        if (invoke(fn_player_id_, pid) && pid.return_count >= 1) {
-            uint64_t out_ent[2]{};
-            vise_native_ctx_v1 ctx{};
-            ctx.arg_count = 2;
-            ctx.args[0] = pid.returns[0];
-            ctx.args[1] = reinterpret_cast<uint64_t>(out_ent);
-            if (invoke(fn_aimed_entity_, ctx) && ctx.return_count >= 1 && ctx.returns[0] != 0) {
-                aimed.lo = out_ent[0];
-                aimed.hi = out_ent[1];
-            }
+        if (safe_invoke(fn_player_index_, pid, "GET_PLAYER_INDEX") && pid.return_count >= 1) {
+            player_idx = static_cast<int>(pid.returns[0]);
+            have_pidx = true;
+        }
+    }
+    if (have_pidx && fn_aimed_entity_) {
+        alignas(16) uint64_t out_ent[4]{};
+        vise_native_ctx_v1 ctx{};
+        ctx.arg_count = 2;
+        ctx.args[0] = static_cast<uint64_t>(player_idx);
+        ctx.args[1] = reinterpret_cast<uint64_t>(out_ent);
+        if (safe_invoke(fn_aimed_entity_, ctx, "GET_ENTITY_PLAYER_IS_FREE_AIMING_AT") && ctx.return_count >= 1 && ctx.returns[0] != 0) {
+            EntityHandle16 cand{out_ent[0], out_ent[1]};
+            if (does_entity_exist(cand)) aimed = cand;
         }
     }
 
-    auto flag_h = [&](uint64_t fn, const EntityHandle16& h) -> bool {
+    auto flag_h = [&](uint64_t fn, const EntityHandle16& h, const char* dbg) -> bool {
         if (!fn) return true;
         vise_native_ctx_v1 ctx{};
         ctx.arg_count = 2;
         ctx.args[0] = h.lo;
         ctx.args[1] = h.hi;
-        return invoke(fn, ctx) && ctx.return_count >= 1 && ctx.returns[0] != 0;
+        return safe_invoke(fn, ctx, dbg) && ctx.return_count >= 1 && ctx.returns[0] != 0;
     };
 
     auto inspect_ped = [&](const EntityHandle16& h, bool is_aim) {
-        if (!h.valid() || (h.lo == s.player_ped.lo && h.hi == s.player_ped.hi)) return;
+        if (!h.valid() || h == s.player_ped) return;
         for (const auto& existing : s.nearby) {
-            if (existing.handle.lo == h.lo && existing.handle.hi == h.hi) return;
+            if (existing.handle == h) return;
         }
-        if (fn_is_entity_ped_ && !flag_h(fn_is_entity_ped_, h)) return;
-        if (fn_is_ped_human_ && !flag_h(fn_is_ped_human_, h)) return;
-        if (fn_is_entity_visible_ && !flag_h(fn_is_entity_visible_, h)) return;
-        if (fn_is_ped_player_ && flag_h(fn_is_ped_player_, h)) return;
+        if (!does_entity_exist(h)) return;
+        if (fn_is_entity_ped_ && !flag_h(fn_is_entity_ped_, h, "IS_ENTITY_A_PED")) return;
+        if (fn_is_ped_human_ && !flag_h(fn_is_ped_human_, h, "IS_PED_HUMAN")) return;
+        if (fn_is_entity_visible_ && !flag_h(fn_is_entity_visible_, h, "IS_ENTITY_VISIBLE")) return;
+        if (fn_is_ped_player_ && flag_h(fn_is_ped_player_, h, "IS_PED_A_PLAYER")) return;
 
         uint64_t model_h = 0;
         if (fn_entity_model_) {
@@ -479,7 +807,7 @@ WorldSample WorldScanner::sample() {
             ctx.arg_count = 2;
             ctx.args[0] = h.lo;
             ctx.args[1] = h.hi;
-            if (invoke(fn_entity_model_, ctx) && ctx.return_count >= 1) {
+            if (safe_invoke(fn_entity_model_, ctx, "GET_ENTITY_MODEL") && ctx.return_count >= 1) {
                 model_h = ctx.returns[0];
             }
         }
@@ -491,35 +819,59 @@ WorldSample WorldScanner::sample() {
             ctx.args[0] = h.lo;
             ctx.args[1] = h.hi;
             ctx.args[2] = 1;
-            if (invoke(fn_is_ped_dead_, ctx) && ctx.return_count >= 1 && ctx.returns[0] != 0) return;
+            if (safe_invoke(fn_is_ped_dead_, ctx, "IS_PED_DEAD_OR_DYING") && ctx.return_count >= 1 && ctx.returns[0] != 0) return;
         }
 
         ScannedNPC npc;
         npc.handle = h;
         npc.model_hash = model_h;
-        npc.is_aimed = is_aim;
+        npc.is_aimed = is_aim || (aimed.valid() && h == aimed);
+        if (!npc.is_aimed && have_pidx && fn_is_aiming_at_) {
+            vise_native_ctx_v1 ac{};
+            ac.arg_count = 3;
+            ac.args[0] = static_cast<uint64_t>(player_idx);
+            ac.args[1] = h.lo;
+            ac.args[2] = h.hi;
+            if (safe_invoke(fn_is_aiming_at_, ac, "IS_PLAYER_FREE_AIMING_AT_ENTITY") && ac.return_count >= 1 && ac.returns[0] != 0) {
+                npc.is_aimed = true;
+            }
+        }
+
         if (!get_entity_coords(h, npc.pos)) return;
 
         float dx = npc.pos.x - s.player_pos.x;
         float dy = npc.pos.y - s.player_pos.y;
         float dz = npc.pos.z - s.player_pos.z;
         npc.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-        if (!is_aim && npc.distance > 30.0f) return;
+        if (!npc.is_aimed && npc.distance > 30.0f) return;
 
-        float cdx = npc.pos.x - s.cam_pos.x;
-        float cdy = npc.pos.y - s.cam_pos.y;
-        float c2d = std::sqrt(cdx * cdx + cdy * cdy);
-        if (c2d > 0.05f) {
-            npc.cone_dot = (cdx / c2d) * s.cam_fwd_x + (cdy / c2d) * s.cam_fwd_y;
+        // Cone dot relative to player->ped direction vs camera forward direction (exact LeonidaVoices pickTarget formula)
+        float d2d = std::sqrt(dx * dx + dy * dy);
+        if (d2d > 0.1f) {
+            npc.cone_dot = (dx / d2d) * s.cam_fwd_x + (dy / d2d) * s.cam_fwd_y;
         } else {
             npc.cone_dot = 1.0f;
         }
 
-        if (fn_is_ped_male_) {
-            npc.gender = flag_h(fn_is_ped_male_, h) ? "male" : "female";
+        // Primary gender & archetype lookup via 1,492-entry GTA VI peds_table.inc; IS_PED_MALE only as fallback!
+        PedModelLookup ml = lookup_ped_model(model_h);
+        if (ml.found) {
+            npc.gender = ml.gender;
+            npc.age_bracket = ml.age_bracket;
+            npc.role_ptbr = ml.role_ptbr;
+            npc.named_story = ml.named_story;
+        } else if (fn_is_ped_male_) {
+            bool male = flag_h(fn_is_ped_male_, h, "IS_PED_MALE");
+            npc.gender = male ? "male" : "female";
+            npc.age_bracket = "adult";
+            npc.role_ptbr = male ? "Morador" : "Moradora";
+        } else {
+            npc.gender = ml.gender;
+            npc.age_bracket = ml.age_bracket;
+            npc.role_ptbr = ml.role_ptbr;
         }
+
         if (fn_is_ped_in_veh_) {
-            // Verified 1.0.2.1 signature: h,b,b,b->b (5 slots)
             vise_native_ctx_v1 ctx{};
             ctx.arg_count = 5;
             ctx.args[0] = h.lo;
@@ -527,7 +879,7 @@ WorldSample WorldScanner::sample() {
             ctx.args[2] = 0;
             ctx.args[3] = 0;
             ctx.args[4] = 0;
-            if (invoke(fn_is_ped_in_veh_, ctx) && ctx.return_count >= 1) {
+            if (safe_invoke(fn_is_ped_in_veh_, ctx, "IS_PED_IN_ANY_VEHICLE") && ctx.return_count >= 1) {
                 npc.in_vehicle = (ctx.returns[0] != 0);
             }
         }
@@ -547,7 +899,7 @@ WorldSample WorldScanner::sample() {
         vise_native_ctx_v1 cset{};
         cset.arg_count = 1;
         cset.args[0] = 1;
-        if (invoke(fn_create_itemset_, cset) && cset.return_count >= 1) {
+        if (safe_invoke(fn_create_itemset_, cset, "CREATE_ITEMSET") && cset.return_count >= 1) {
             int32_t set_id = static_cast<int32_t>(cset.returns[0]);
 
             vise_native_ctx_v1 near_ctx{};
@@ -556,23 +908,23 @@ WorldSample WorldScanner::sample() {
             near_ctx.args[2] = pack_f32(28.0f);
             near_ctx.args[3] = static_cast<uint64_t>(set_id);
             near_ctx.args[4] = 1; // PED_TYPE = 1
-            if (invoke(fn_entities_near_pt_, near_ctx)) {
+            if (safe_invoke(fn_entities_near_pt_, near_ctx, "_GET_ENTITIES_NEAR_POINT")) {
                 vise_native_ctx_v1 sz{};
                 sz.arg_count = 1;
                 sz.args[0] = static_cast<uint64_t>(set_id);
-                if (invoke(fn_get_itemset_size_, sz) && sz.return_count >= 1) {
+                if (safe_invoke(fn_get_itemset_size_, sz, "GET_ITEMSET_SIZE") && sz.return_count >= 1) {
                     int total = std::min(static_cast<int>(sz.returns[0]), 64);
                     for (int i = 0; i < total; ++i) {
                         vise_native_ctx_v1 gi{};
                         gi.arg_count = 2;
                         gi.args[0] = static_cast<uint64_t>(i);
                         gi.args[1] = static_cast<uint64_t>(set_id);
-                        if (!invoke(fn_get_indexed_item_, gi) || gi.return_count < 1) continue;
+                        if (!safe_invoke(fn_get_indexed_item_, gi, "GET_INDEXED_ITEM_IN_ITEMSET") || gi.return_count < 1) continue;
 
                         vise_native_ctx_v1 gp{};
                         gp.arg_count = 1;
                         gp.args[0] = gi.returns[0];
-                        if (!invoke(fn_ped_from_item_, gp) || gp.return_count < 2) continue;
+                        if (!safe_invoke(fn_ped_from_item_, gp, "_GET_PED_FROM_INDEXED_ITEM") || gp.return_count < 2) continue;
 
                         inspect_ped(EntityHandle16{gp.returns[0], gp.returns[1]}, false);
                     }
@@ -582,18 +934,18 @@ WorldSample WorldScanner::sample() {
             vise_native_ctx_v1 dset{};
             dset.arg_count = 1;
             dset.args[0] = static_cast<uint64_t>(set_id);
-            invoke(fn_destroy_itemset_, dset);
+            safe_invoke(fn_destroy_itemset_, dset, "DESTROY_ITEMSET");
         }
     }
 
-    // Fallback multi-ring sampling via PED::GET_CLOSEST_PED (v3,f32,b,b,buf,b,b,b,b->b = 10 slots) if itemset returned none
+    // Fallback multi-ring sampling via PED::GET_CLOSEST_PED if itemset returned none
     if (s.nearby.empty() && fn_closest_ped_) {
         static constexpr float kOffsets[9][2] = {
             {0.0f, 0.0f}, {5.0f, 0.0f}, {-5.0f, 0.0f}, {0.0f, 5.0f}, {0.0f, -5.0f},
             {11.0f, 11.0f}, {-11.0f, 11.0f}, {11.0f, -11.0f}, {-11.0f, -11.0f}
         };
         for (const auto& off : kOffsets) {
-            uint64_t out_ped[2]{};
+            alignas(16) uint64_t out_ped[4]{};
             vise_native_ctx_v1 ctx{};
             ctx.arg_count = 10;
             pack_v3(&ctx.args[0], s.player_pos.x + off[0], s.player_pos.y + off[1], s.player_pos.z);
@@ -605,40 +957,13 @@ WorldSample WorldScanner::sample() {
             ctx.args[7] = 0;
             ctx.args[8] = 0;
             ctx.args[9] = 0;
-            if (invoke(fn_closest_ped_, ctx) && ctx.return_count >= 1 && ctx.returns[0] != 0) {
+            if (safe_invoke(fn_closest_ped_, ctx, "GET_CLOSEST_PED") && ctx.return_count >= 1 && ctx.returns[0] != 0) {
                 inspect_ped(EntityHandle16{out_ped[0], out_ped[1]}, false);
             }
         }
     }
 
-    // Sort by distance and cap to top 12 nearby live human NPCs
-    std::sort(s.nearby.begin(), s.nearby.end(), [](const ScannedNPC& a, const ScannedNPC& b) {
-        if (a.is_aimed != b.is_aimed) return a.is_aimed > b.is_aimed;
-        return a.distance < b.distance;
-    });
-    if (s.nearby.size() > 12) {
-        s.nearby.resize(12);
-    }
-
-    // Select precise target_npc: aimed > camera forward cone (<=16m, dot >= 0.58) > closest (<=10m)
-    float best_score = 1e9f;
-    for (size_t i = 0; i < s.nearby.size(); ++i) {
-        const auto& n = s.nearby[i];
-        if (n.is_aimed) {
-            s.target_index = static_cast<int>(i);
-            break;
-        }
-        if (n.distance <= 16.0f && n.cone_dot >= 0.58f) {
-            float score = n.distance / (0.35f + n.cone_dot);
-            if (score < best_score) {
-                best_score = score;
-                s.target_index = static_cast<int>(i);
-            }
-        }
-    }
-    if (s.target_index < 0 && !s.nearby.empty() && s.nearby[0].distance <= 12.0f) {
-        s.target_index = 0;
-    }
+    s.target_index = select_and_rank_targets(s.nearby, sticky_target_short_id);
 
     {
         std::lock_guard<std::mutex> lk(cache_mu_);
@@ -649,14 +974,17 @@ WorldSample WorldScanner::sample() {
 
 std::string WorldScanner::build_snapshot_json(const WorldSample& s) const {
     auto npc_json = [](const ScannedNPC& n) {
-        char buf[640];
+        char buf[768];
         std::snprintf(buf, sizeof(buf),
-            R"({"handle":%u,"signature":"%s","name":"%s","gender":"%s","age_bracket":"adult","distance":%.2f,"x":%.2f,"y":%.2f,"z":%.2f,"in_vehicle":%s,"is_aimed":%s})",
+            R"({"handle":%u,"signature":"%s","name":"%s","gender":"%s","age_bracket":"%s","occupation":"%s","distance":%.2f,"cone_dot":%.2f,"x":%.2f,"y":%.2f,"z":%.2f,"in_vehicle":%s,"is_aimed":%s})",
             n.handle.short_id(),
             n.signature.c_str(),
             json::escape(n.display_name).c_str(),
             n.gender.c_str(),
+            n.age_bracket.c_str(),
+            json::escape(n.role_ptbr).c_str(),
             n.distance,
+            n.cone_dot,
             n.pos.x, n.pos.y, n.pos.z,
             n.in_vehicle ? "true" : "false",
             n.is_aimed ? "true" : "false");

@@ -151,9 +151,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"status":        "ok",
+		"version":       "1.2.0",
 		"service":       "leonida-daemon",
 		"ipc_connected": connected,
 		"hud":           s.orch.CurrentHUD(),
+		"tts":           s.voiceMgr.StatusSnapshot(),
 	})
 }
 

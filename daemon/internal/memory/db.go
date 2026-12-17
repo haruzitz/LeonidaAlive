@@ -292,46 +292,46 @@ func seedDefaults(db *sql.DB) error {
 
 	providers := []struct {
 		id, name, kind, url, model string
-		reqKey, prio               int
+		reqKey, defEnabled, prio   int
 	}{
-		{"gemini", "Google AI Studio (Gemini)", "llm_tts", "https://generativelanguage.googleapis.com/v1beta", "gemini-3.1-flash-lite", 1, 1},
-		{"groq", "Groq Cloud", "llm_stt", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", 1, 2},
-		{"openrouter", "OpenRouter", "llm", "https://openrouter.ai/api/v1", "google/gemini-3.1-flash-lite", 1, 3},
-		{"deepseek", "DeepSeek", "llm", "https://api.deepseek.com/v1", "deepseek-chat", 1, 4},
-		{"nvidia_nim", "NVIDIA NIM", "llm", "https://integrate.api.nvidia.com/v1", "qwen/qwen3.8-27b", 1, 5},
-		{"openai", "OpenAI", "llm_stt_tts", "https://api.openai.com/v1", "gpt-4.1-mini", 1, 6},
-		{"ollama", "Ollama (Local)", "llm", "http://127.0.0.1:11434/v1", "qwen3:8b", 0, 20},
-		{"lmstudio", "LM Studio (Local)", "llm", "http://127.0.0.1:1234/v1", "local-model", 0, 21},
-		{"llamacpp", "llama.cpp Server (Local)", "llm", "http://127.0.0.1:8080/v1", "local-model", 0, 22},
-		{"custom_openai", "Custom OpenAI-Compatible", "llm", "http://127.0.0.1:8000/v1", "custom-model", 0, 30},
-		{"elevenlabs", "ElevenLabs TTS", "tts", "https://api.elevenlabs.io/v1", "eleven_multilingual_v2", 1, 2},
-		{"inworld", "Inworld AI TTS", "tts", "https://api.inworld.ai/tts/v1", "inworld-tts-1", 1, 3},
-		{"kokoro", "Kokoro-FastAPI (Open-Source)", "tts", "http://127.0.0.1:8880/v1", "kokoro", 0, 10},
-		{"chatterbox", "Chatterbox TTS API (Clone Open-Source)", "tts", "http://127.0.0.1:4123/v1", "chatterbox", 0, 11},
-		{"qwen3_tts", "Qwen3-TTS Server (Clone Open-Source)", "tts", "http://127.0.0.1:8890/v1", "qwen3-tts", 0, 12},
-		{"f5_tts", "F5-TTS API (Clone Open-Source)", "tts", "http://127.0.0.1:7860/v1", "f5-tts", 0, 13},
-		{"orpheus_tts", "Orpheus-TTS API (Open-Source)", "tts", "http://127.0.0.1:5005/v1", "orpheus", 0, 14},
-		{"pocket_tts", "PocketTTS (CPU Ultraleve)", "tts", "http://127.0.0.1:8895/v1", "pocket-tts", 0, 15},
-		{"piper", "Piper TTS (Local ONNX)", "tts", "http://127.0.0.1:5000", "pt_BR-faber-medium", 0, 16},
-		{"edge_tts", "Edge Neural TTS (PT-BR Sem Chave)", "tts", "wss://speech.platform.bing.com", "pt-BR-AntonioNeural", 0, 99},
-		{"whisper_cpp", "whisper.cpp Server (STT Local)", "stt", "http://127.0.0.1:8178", "large-v3-turbo", 0, 10},
+		{"gemini", "Google AI Studio (Gemini)", "llm_tts", "https://generativelanguage.googleapis.com/v1beta", "gemini-3.1-flash-lite", 1, 1, 1},
+		{"groq", "Groq Cloud", "llm_stt", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", 1, 1, 2},
+		{"openrouter", "OpenRouter", "llm", "https://openrouter.ai/api/v1", "google/gemini-3.1-flash-lite", 1, 1, 3},
+		{"deepseek", "DeepSeek", "llm", "https://api.deepseek.com/v1", "deepseek-chat", 1, 1, 4},
+		{"nvidia_nim", "NVIDIA NIM", "llm", "https://integrate.api.nvidia.com/v1", "qwen/qwen3.8-27b", 1, 1, 5},
+		{"openai", "OpenAI", "llm_stt_tts", "https://api.openai.com/v1", "gpt-4.1-mini", 1, 1, 6},
+		{"ollama", "Ollama (Local)", "llm", "http://127.0.0.1:11434/v1", "qwen3:8b", 0, 0, 20},
+		{"lmstudio", "LM Studio (Local)", "llm", "http://127.0.0.1:1234/v1", "local-model", 0, 0, 21},
+		{"llamacpp", "llama.cpp Server (Local)", "llm", "http://127.0.0.1:8080/v1", "local-model", 0, 0, 22},
+		{"custom_openai", "Custom OpenAI-Compatible", "llm", "http://127.0.0.1:8000/v1", "custom-model", 0, 0, 30},
+		{"elevenlabs", "ElevenLabs TTS", "tts", "https://api.elevenlabs.io/v1", "eleven_multilingual_v2", 1, 1, 2},
+		{"inworld", "Inworld AI TTS", "tts", "https://api.inworld.ai/tts/v1", "inworld-tts-1", 1, 1, 3},
+		{"kokoro", "Kokoro-FastAPI (Open-Source)", "tts", "http://127.0.0.1:8880/v1", "kokoro", 0, 0, 10},
+		{"chatterbox", "Chatterbox TTS API (Clone Open-Source)", "tts", "http://127.0.0.1:4123/v1", "chatterbox", 0, 0, 11},
+		{"qwen3_tts", "Qwen3-TTS Server (Clone Open-Source)", "tts", "http://127.0.0.1:8890/v1", "qwen3-tts", 0, 0, 12},
+		{"f5_tts", "F5-TTS API (Clone Open-Source)", "tts", "http://127.0.0.1:7860/v1", "f5-tts", 0, 0, 13},
+		{"orpheus_tts", "Orpheus-TTS API (Open-Source)", "tts", "http://127.0.0.1:5005/v1", "orpheus", 0, 0, 14},
+		{"pocket_tts", "PocketTTS (CPU Ultraleve)", "tts", "http://127.0.0.1:8895/v1", "pocket-tts", 0, 0, 15},
+		{"piper", "Piper TTS (Local ONNX)", "tts", "http://127.0.0.1:5000", "pt_BR-faber-medium", 0, 0, 16},
+		{"edge_tts", "Edge Neural TTS (PT-BR Sem Chave)", "tts", "wss://speech.platform.bing.com", "pt-BR-AntonioNeural", 0, 1, 99},
+		{"whisper_cpp", "whisper.cpp Server (STT Local)", "stt", "http://127.0.0.1:8178", "large-v3-turbo", 0, 0, 10},
 	}
 	for _, p := range providers {
-		if _, err := db.Exec(`INSERT OR IGNORE INTO api_providers(id,display_name,kind,base_url,default_model,requires_key,enabled,priority) VALUES(?,?,?,?,?,?,1,?)`,
-			p.id, p.name, p.kind, p.url, p.model, p.reqKey, p.prio); err != nil {
+		if _, err := db.Exec(`INSERT OR IGNORE INTO api_providers(id,display_name,kind,base_url,default_model,requires_key,enabled,priority) VALUES(?,?,?,?,?,?,?,?)`,
+			p.id, p.name, p.kind, p.url, p.model, p.reqKey, p.defEnabled, p.prio); err != nil {
 			return err
 		}
 	}
 
 	routes := []struct{ role, pProv, pMod, fProv, fMod string }{
 		{"stt", "groq", "whisper-large-v3-turbo", "openai", "whisper-1"},
-		{"fast_router", "groq", "openai/gpt-oss-20b", "gemini", "gemini-3.1-flash-lite"},
-		{"ambient_chatter", "gemini", "gemini-3.1-flash-lite", "groq", "openai/gpt-oss-20b"},
+		{"fast_router", "gemini", "gemini-3.1-flash-lite", "openrouter", "google/gemini-3.1-flash-lite"},
+		{"ambient_chatter", "gemini", "gemini-3.1-flash-lite", "openrouter", "google/gemini-3.1-flash-lite"},
 		{"main_dialogue", "gemini", "gemini-3.1-flash-lite", "groq", "qwen/qwen3.8-27b"},
 		{"memory_summarizer", "gemini", "gemini-3.1-flash-lite", "groq", "openai/gpt-oss-20b"},
-		{"world_social_news", "gemini", "gemini-3.1-flash-lite", "groq", "openai/gpt-oss-20b"},
+		{"world_social_news", "gemini", "gemini-3.1-flash-lite", "openrouter", "google/gemini-3.1-flash-lite"},
 		{"tts_primary", "gemini", "gemini-3.8-flash-tts", "edge_tts", "pt-BR-AntonioNeural"},
-		{"tts_fallback", "edge_tts", "pt-BR-AntonioNeural", "kokoro", "pm_alex"},
+		{"tts_fallback", "gemini", "gemini-2.5-flash-preview-tts", "edge_tts", "pt-BR-AntonioNeural"},
 	}
 	for _, r := range routes {
 		if _, err := db.Exec(`INSERT OR IGNORE INTO role_routing(role,primary_provider,primary_model,fallback_provider,fallback_model) VALUES(?,?,?,?,?)`,
@@ -356,6 +356,25 @@ func seedDefaults(db *sql.DB) error {
 		_, _ = db.Exec(q)
 	}
 
+	// One-time v1.2.0 migration for existing v1.0/v1.1 user databases:
+	// - Disable unconfigured offline local providers that caused mute NPCs (kokoro, piper, etc.)
+	// - Clear offline voice assignments on existing NPCs so VoiceManager reassigns active gender-matched voices
+	// - Prefer Gemini/OpenRouter for fast_router and reset old Groq reasoning-guard cooldowns
+	var migV120 string
+	if err := db.QueryRow(`SELECT value FROM settings WHERE key='migration_v120'`).Scan(&migV120); err != nil {
+		v120Queries := []string{
+			`UPDATE api_providers SET enabled=0 WHERE id IN ('ollama','lmstudio','llamacpp','custom_openai','kokoro','chatterbox','qwen3_tts','f5_tts','orpheus_tts','pocket_tts','piper','whisper_cpp');`,
+			`UPDATE role_routing SET primary_provider='gemini', primary_model='gemini-3.1-flash-lite', fallback_provider='openrouter', fallback_model='google/gemini-3.1-flash-lite' WHERE role='fast_router' AND primary_provider='groq';`,
+			`UPDATE role_routing SET primary_provider='gemini', primary_model='gemini-2.5-flash-preview-tts', fallback_provider='edge_tts', fallback_model='pt-BR-AntonioNeural' WHERE role='tts_fallback' AND fallback_provider='kokoro';`,
+			`UPDATE npcs SET voice_profile_id='' WHERE voice_profile_id LIKE 'kokoro%' OR voice_profile_id LIKE 'piper%' OR voice_profile_id LIKE 'chatterbox%' OR voice_profile_id LIKE 'qwen3%' OR voice_profile_id LIKE 'f5_%' OR voice_profile_id LIKE 'orpheus%' OR voice_profile_id LIKE 'pocket%';`,
+			`UPDATE api_keys SET status='HEALTHY', cooldown_until=0, last_error='' WHERE provider_id='groq' AND last_error LIKE '%reasoning guard%';`,
+			`INSERT OR REPLACE INTO settings(key,value) VALUES('migration_v120','1');`,
+		}
+		for _, q := range v120Queries {
+			_, _ = db.Exec(q)
+		}
+	}
+
 	// Neural/Cloud/Open-source PT-BR voices ONLY (zero Windows SAPI!)
 	voices := []struct {
 		id, name, prov, vid, style, gender, age, accent string
@@ -370,6 +389,7 @@ func seedDefaults(db *sql.DB) error {
 		{"gemini_puck", "Gemini Puck (PT-BR Malandro Rápido)", "gemini", "Puck", "Fale em português do Brasil coloquial e rápido, tom esperto de rua.", "male", "young", "pt-BR"},
 		{"gemini_charon", "Gemini Charon (PT-BR Grave Sério)", "gemini", "Charon", "Fale em português do Brasil com voz grave, firme e realista.", "male", "adult", "pt-BR"},
 		{"gemini_kore", "Gemini Kore (PT-BR Firme Segura)", "gemini", "Kore", "Fale em português do Brasil claro, confiante e expressivo.", "female", "adult", "pt-BR"},
+		{"gemini_aoede", "Gemini Aoede (PT-BR Calorosa Natural)", "gemini", "Aoede", "Fale em português do Brasil caloroso, espontâneo e expressivo.", "female", "adult", "pt-BR"},
 		{"gemini_fenrir", "Gemini Fenrir (PT-BR Intenso)", "gemini", "Fenrir", "Fale em português do Brasil intenso, direto e emocional.", "male", "adult", "pt-BR"},
 		{"kokoro_alex", "Kokoro PM Alex (PT-BR Open-Source)", "kokoro", "pm_alex", "natural pt-br", "male", "adult", "pt-BR"},
 		{"kokoro_dora", "Kokoro PF Dora (PT-BR Open-Source)", "kokoro", "pf_dora", "natural pt-br", "female", "adult", "pt-BR"},

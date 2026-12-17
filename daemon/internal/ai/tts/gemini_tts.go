@@ -18,7 +18,7 @@ type GeminiTTSClient struct {
 }
 
 func NewGeminiTTSClient() *GeminiTTSClient {
-	return &GeminiTTSClient{httpClient: &http.Client{Timeout: 30 * time.Second}}
+	return &GeminiTTSClient{httpClient: &http.Client{Timeout: 25 * time.Second}}
 }
 
 func (c *GeminiTTSClient) Synthesize(ctx context.Context, baseURL, apiKey, model string, req SynthRequest) ([]byte, error) {
@@ -28,13 +28,18 @@ func (c *GeminiTTSClient) Synthesize(ctx context.Context, baseURL, apiKey, model
 	// Strip /openai suffix if user configured Gemini chat base_url with /openai
 	nativeBase := strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/openai")
 
-	primary := strings.TrimPrefix(model, "models/")
+	primary := strings.TrimPrefix(strings.TrimSpace(model), "models/")
 	if primary == "" || !strings.Contains(primary, "tts") {
 		primary = "gemini-3.8-flash-tts"
 	}
-	modelsToTry := []string{primary}
-	if primary != "gemini-2.5-flash-preview-tts" {
-		modelsToTry = append(modelsToTry, "gemini-2.5-flash-preview-tts")
+
+	var modelsToTry []string
+	seen := make(map[string]bool)
+	for _, cand := range []string{primary, "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"} {
+		if cand != "" && !seen[cand] {
+			seen[cand] = true
+			modelsToTry = append(modelsToTry, cand)
+		}
 	}
 
 	var lastErr error
@@ -45,8 +50,7 @@ func (c *GeminiTTSClient) Synthesize(ctx context.Context, baseURL, apiKey, model
 		}
 		lastErr = err
 		var pe *ProviderError
-		if errors.As(err, &pe) && (pe.StatusCode == 404 || pe.StatusCode == 400) {
-			// Model name not enabled on this tier -> try fallback Gemini TTS model
+		if errors.As(err, &pe) && (pe.StatusCode == 404 || pe.StatusCode == 400 || pe.StatusCode >= 500) {
 			continue
 		}
 		break
@@ -55,20 +59,66 @@ func (c *GeminiTTSClient) Synthesize(ctx context.Context, baseURL, apiKey, model
 }
 
 func (c *GeminiTTSClient) synthesizeWithModel(ctx context.Context, nativeBase, apiKey, model string, req SynthRequest) ([]byte, error) {
-	voiceName := req.VoiceID
+	voiceName := strings.TrimSpace(req.VoiceID)
 	if voiceName == "" {
 		voiceName = "Puck"
 	}
 
-	promptText := req.Text
-	if req.StylePrompt != "" || req.Emotion != "" {
-		promptText = fmt.Sprintf("[Direção de voz: %s; humor: %s] %s", req.StylePrompt, req.Emotion, req.Text)
+	style := strings.TrimSpace(req.StylePrompt)
+	if req.Emotion != "" && req.Emotion != "neutro" {
+		if style != "" {
+			style = style + " Humor: " + req.Emotion + "."
+		} else {
+			style = "Fale em português do Brasil natural com humor " + req.Emotion + "."
+		}
 	}
 
-	body := map[string]any{
+	if strings.Contains(model, "3.8") {
+		// Verified Gemini 3.8 TTS schema (speech_metadata.style + voiceConfig.voice)
+		pcm, err := c.postGenerateAudio(ctx, nativeBase, apiKey, model, buildGemini38Body(req.Text, voiceName, style))
+		if err == nil && len(pcm) > 0 {
+			return pcm, nil
+		}
+		var pe *ProviderError
+		if errors.As(err, &pe) && pe.StatusCode == http.StatusBadRequest {
+			// Fallback to prebuiltVoiceConfig if endpoint expects 2.5-style schema
+			return c.postGenerateAudio(ctx, nativeBase, apiKey, model, buildGeminiPrebuiltBody(req.Text, voiceName))
+		}
+		return nil, err
+	}
+
+	return c.postGenerateAudio(ctx, nativeBase, apiKey, model, buildGeminiPrebuiltBody(req.Text, voiceName))
+}
+
+func buildGemini38Body(text, voiceName, style string) map[string]any {
+	part := map[string]any{"text": text}
+	if style != "" {
+		part["speech_metadata"] = map[string]string{"style": style}
+	}
+	return map[string]any{
 		"contents": []map[string]any{
 			{
-				"parts": []map[string]string{{"text": promptText}},
+				"role":  "user",
+				"parts": []map[string]any{part},
+			},
+		},
+		"generationConfig": map[string]any{
+			"responseModalities": []string{"AUDIO"},
+			"speechConfig": map[string]any{
+				"voiceConfig": map[string]any{
+					"voice": voiceName,
+				},
+			},
+		},
+	}
+}
+
+func buildGeminiPrebuiltBody(text, voiceName string) map[string]any {
+	return map[string]any{
+		"contents": []map[string]any{
+			{
+				"role":  "user",
+				"parts": []map[string]string{{"text": text}},
 			},
 		},
 		"generationConfig": map[string]any{
@@ -82,7 +132,9 @@ func (c *GeminiTTSClient) synthesizeWithModel(ctx context.Context, nativeBase, a
 			},
 		},
 	}
+}
 
+func (c *GeminiTTSClient) postGenerateAudio(ctx context.Context, nativeBase, apiKey, model string, body map[string]any) ([]byte, error) {
 	payload, _ := json.Marshal(body)
 	endpoint := fmt.Sprintf("%s/models/%s:generateContent", nativeBase, model)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
@@ -92,9 +144,8 @@ func (c *GeminiTTSClient) synthesizeWithModel(ctx context.Context, nativeBase, a
 	httpReq.Header.Set("Content-Type", "application/json")
 	k := strings.TrimSpace(apiKey)
 	if k != "" {
-		if strings.HasPrefix(k, "AQ.") || strings.HasPrefix(k, "ya29.") {
+		if strings.HasPrefix(k, "ya29.") {
 			httpReq.Header.Set("Authorization", "Bearer "+k)
-			httpReq.Header.Set("x-goog-api-key", k)
 		} else {
 			httpReq.Header.Set("x-goog-api-key", k)
 		}
@@ -108,12 +159,17 @@ func (c *GeminiTTSClient) synthesizeWithModel(ctx context.Context, nativeBase, a
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
 	if resp.StatusCode >= 400 {
-		return nil, &ProviderError{StatusCode: resp.StatusCode, Headers: resp.Header, Message: fmt.Sprintf("Gemini TTS (%s) HTTP %d: %s", model, resp.StatusCode, string(raw))}
+		return nil, &ProviderError{
+			StatusCode: resp.StatusCode,
+			Headers:    resp.Header,
+			Message:    fmt.Sprintf("Gemini TTS (%s) HTTP %d: %s", model, resp.StatusCode, string(raw)),
+		}
 	}
 
 	var parsed struct {
 		Candidates []struct {
-			Content struct {
+			FinishReason string `json:"finishReason"`
+			Content      struct {
 				Parts []struct {
 					InlineData struct {
 						MimeType string `json:"mimeType"`
@@ -135,10 +191,22 @@ func (c *GeminiTTSClient) synthesizeWithModel(ctx context.Context, nativeBase, a
 			if err != nil {
 				return nil, err
 			}
-			if strings.Contains(strings.ToLower(part.InlineData.MimeType), "wav") || (len(audioBytes) > 4 && string(audioBytes[:4]) == "RIFF") {
+			mime := strings.ToLower(part.InlineData.MimeType)
+			if strings.Contains(mime, "wav") || (len(audioBytes) > 4 && string(audioBytes[:4]) == "RIFF") {
 				return ParseWAVToPCM24kMono(audioBytes)
 			}
-			return audioBytes, nil
+			switch {
+			case strings.Contains(mime, "rate=16000"):
+				return resampleLinear16(audioBytes, 16000, 24000), nil
+			case strings.Contains(mime, "rate=22050"):
+				return resampleLinear16(audioBytes, 22050, 24000), nil
+			case strings.Contains(mime, "rate=44100"):
+				return resampleLinear16(audioBytes, 44100, 24000), nil
+			case strings.Contains(mime, "rate=48000"):
+				return resampleLinear16(audioBytes, 48000, 24000), nil
+			default:
+				return audioBytes, nil
+			}
 		}
 	}
 	return nil, &ProviderError{StatusCode: 500, Message: "Gemini TTS returned no audio data"}

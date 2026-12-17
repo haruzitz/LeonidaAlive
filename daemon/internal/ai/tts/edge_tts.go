@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -23,37 +25,83 @@ const (
 
 // EdgeNeuralClient connects directly to Microsoft's neural cloud TTS WebSocket (zero Windows SAPI).
 // Requests raw-24khz-16bit-mono-pcm so playback is immediate without MP3 decoding.
+// Tracks handshake rejections (e.g. HTTP 403 Sec-MS-GEC DRM enforcement) with a 3-minute circuit-breaker
+// so multi-sentence dialogue fails over in 0ms and surfaces exact diagnostics in /api/health and the HUD.
 type EdgeNeuralClient struct {
 	dialer *websocket.Dialer
+
+	mu           sync.Mutex
+	blockedUntil time.Time
+	lastErr      string
 }
 
 func NewEdgeNeuralClient() *EdgeNeuralClient {
 	return &EdgeNeuralClient{
 		dialer: &websocket.Dialer{
-			HandshakeTimeout: 8 * time.Second,
+			HandshakeTimeout: 6 * time.Second,
 		},
 	}
 }
 
+func (c *EdgeNeuralClient) IsBlocked() (bool, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.blockedUntil.IsZero() && time.Now().Before(c.blockedUntil) {
+		return true, c.lastErr
+	}
+	return false, c.lastErr
+}
+
 func (c *EdgeNeuralClient) Synthesize(ctx context.Context, req SynthRequest) ([]byte, error) {
+	if blocked, msg := c.IsBlocked(); blocked {
+		return nil, &ProviderError{StatusCode: http.StatusForbidden, Message: msg}
+	}
+
 	voice := req.VoiceID
 	if voice == "" {
 		voice = "pt-BR-AntonioNeural"
 	}
 	connID := newHexUUID()
 	secGEC := generateSecMSGEC()
-	url := fmt.Sprintf("%s?TrustedClientToken=%s&Sec-MS-GEC=%s&Sec-MS-GEC-Version=1-130.0.2849.68&ConnectionId=%s",
+	url := fmt.Sprintf("%s?TrustedClientToken=%s&Sec-MS-GEC=%s&Sec-MS-GEC-Version=1-143.0.3650.96&ConnectionId=%s",
 		edgeWSSBase, edgeTrustedToken, secGEC, connID)
 
 	hdr := http.Header{}
 	hdr.Set("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
-	hdr.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0")
+	hdr.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0")
 
-	conn, _, err := c.dialer.DialContext(ctx, url, hdr)
+	conn, resp, err := c.dialer.DialContext(ctx, url, hdr)
 	if err != nil {
-		return nil, &ProviderError{StatusCode: 0, Message: "edge tts dial: " + err.Error()}
+		status := 0
+		detail := err.Error()
+		if resp != nil {
+			status = resp.StatusCode
+			if resp.Body != nil {
+				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+				_ = resp.Body.Close()
+				if s := strings.TrimSpace(string(raw)); s != "" {
+					detail = s
+				}
+			}
+		}
+		msg := fmt.Sprintf("Edge TTS falhou (%s)", detail)
+		if status > 0 {
+			msg = fmt.Sprintf("Edge TTS HTTP %d (%s) — configure chave Gemini/ElevenLabs/OpenAI", status, detail)
+		}
+		c.mu.Lock()
+		c.lastErr = msg
+		if status == http.StatusForbidden || status == http.StatusUnauthorized {
+			c.blockedUntil = time.Now().Add(3 * time.Minute)
+		}
+		c.mu.Unlock()
+		return nil, &ProviderError{StatusCode: status, Message: msg}
 	}
 	defer conn.Close()
+
+	c.mu.Lock()
+	c.blockedUntil = time.Time{}
+	c.lastErr = ""
+	c.mu.Unlock()
 
 	ts := time.Now().UTC().Format("Mon Jan 02 2006 15:04:05 GMT+0000 (Coordinated Universal Time)")
 	configMsg := fmt.Sprintf(

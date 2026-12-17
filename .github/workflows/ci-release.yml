@@ -48,9 +48,10 @@ jobs:
             "native-asi/src/world_scanner.cpp",
             "native-asi/src/npc_actions.cpp",
             "native-asi/src/hud_overlay.cpp",
+            "native-asi/src/win32_gdi_overlay.cpp",
             "native-asi/src/plugin_main.cpp"
           )
-          zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -shared -Inative-asi/include -Inative-asi/src -Inative-asi/third_party @asiSrc -lwinmm -o build/LeonidaAlive.dll
+          zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -shared -Inative-asi/include -Inative-asi/src -Inative-asi/third_party @asiSrc -lwinmm -lgdiplus -lgdi32 -luser32 -lole32 -o build/LeonidaAlive.dll
           Copy-Item -Force build/LeonidaAlive.dll src/bin/plugins/LeonidaAlive.asi
 
           $testSrc = @(

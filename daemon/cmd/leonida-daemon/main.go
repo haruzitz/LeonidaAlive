@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -84,20 +85,23 @@ func main() {
 	mic := audio.NewMicRecorder()
 	orch := pipeline.NewOrchestrator(cfg, locales, store, keyPool, llmRouter, sttRouter, voiceMgr, mic)
 	world := worldsim.NewEngine(store, keyPool, llmRouter, orch)
+	world.SetVoiceManager(voiceMgr)
 
 	var pipeSrv *ipc.Server
 	var webSrv *web.Server
+	var autoEventMu sync.Mutex
+	lastAutoEvent := make(map[string]time.Time)
 
 	onPipeFrame := func(f ipc.Frame) {
 		switch f.Opcode {
 		case ipc.OpHelloASI:
 			pipeSrv.SendJSON(ipc.OpHelloDaemon, f.CorrID, map[string]any{
-				"version":   "1.1.0",
+				"version":   "1.2.0",
 				"http_port": cfg.HTTPPort,
 				"config":    orch.Config(),
 			})
 			pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, keyPool.Snapshot())
-			pushWorldSnapshotToPipe(pipeSrv, store)
+			pushWorldSnapshotToPipe(pipeSrv, world)
 		case ipc.OpWorldSnapshot:
 			var snap pipeline.WorldSnapshot
 			if json.Unmarshal(f.Payload, &snap) == nil {
@@ -106,6 +110,14 @@ func main() {
 		case ipc.OpWorldEvent:
 			var ev memory.WorldEvent
 			if json.Unmarshal(f.Payload, &ev) == nil {
+				autoEventMu.Lock()
+				prev := lastAutoEvent[ev.EventType]
+				if !prev.IsZero() && time.Since(prev) < 90*time.Second {
+					autoEventMu.Unlock()
+					return
+				}
+				lastAutoEvent[ev.EventType] = time.Now()
+				autoEventMu.Unlock()
 				go func() {
 					c, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer cancel()
@@ -153,7 +165,7 @@ func main() {
 		}
 		if connected {
 			pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, keyPool.Snapshot())
-			pushWorldSnapshotToPipe(pipeSrv, store)
+			pushWorldSnapshotToPipe(pipeSrv, world)
 		}
 	}
 
@@ -256,19 +268,8 @@ func main() {
 	_ = httpSrv.Shutdown(shutCtx)
 }
 
-func pushWorldSnapshotToPipe(pipeSrv *ipc.Server, store *memory.Store) {
-	npcs, _ := store.ListNPCs(16)
-	posts, _ := store.ListSocialPosts(10)
-	news, _ := store.ListNewsArticles(10)
-	gossip, _ := store.ListGossipGraph(8)
-	voices, _ := store.ListVoices()
-	pipeSrv.SendJSON(ipc.OpWorldSimPush, 0, map[string]any{
-		"npcs":   npcs,
-		"posts":  posts,
-		"news":   news,
-		"gossip": gossip,
-		"voices": voices,
-	})
+func pushWorldSnapshotToPipe(pipeSrv *ipc.Server, world *worldsim.Engine) {
+	pipeSrv.SendJSON(ipc.OpWorldSimPush, 0, world.BuildCompactSnapshot())
 }
 
 func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *pool.Pool, orch *pipeline.Orchestrator, world *worldsim.Engine, webSrv *web.Server, pipeSrv *ipc.Server) {
@@ -279,7 +280,7 @@ func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *
 		}
 		if json.Unmarshal(raw, &b) == nil {
 			_, _ = store.ToggleLikePost(b.PostID)
-			pushWorldSnapshotToPipe(pipeSrv, store)
+			pushWorldSnapshotToPipe(pipeSrv, world)
 			webSrv.BroadcastWS("world_sim", map[string]bool{"refresh": true})
 		}
 	case "send_sms":
@@ -323,7 +324,7 @@ func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *
 		}
 		if json.Unmarshal(raw, &b) == nil && b.NPCID != "" && b.VoiceProfileID != "" {
 			_ = store.SetNPCVoice(b.NPCID, b.VoiceProfileID)
-			pushWorldSnapshotToPipe(pipeSrv, store)
+			pushWorldSnapshotToPipe(pipeSrv, world)
 			webSrv.BroadcastWS("world_sim", map[string]bool{"refresh": true})
 		}
 	case "test_mic":
@@ -358,13 +359,13 @@ func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *
 				b.Importance = 6
 			}
 			_, _ = store.AddMemory(b.NPCID, "player", "player", b.Content, b.Importance, 0.0, "manual")
-			pushWorldSnapshotToPipe(pipeSrv, store)
+			pushWorldSnapshotToPipe(pipeSrv, world)
 			webSrv.BroadcastWS("world_sim", map[string]bool{"refresh": true})
 		}
 	case "refresh_health":
 		snap := p.Snapshot()
 		pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, snap)
-		pushWorldSnapshotToPipe(pipeSrv, store)
+		pushWorldSnapshotToPipe(pipeSrv, world)
 		webSrv.BroadcastWS("key_health", snap)
 	}
 }

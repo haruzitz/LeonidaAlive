@@ -66,6 +66,11 @@ type RouteCandidate struct {
 	CompactDoc bool
 }
 
+type localHealthEntry struct {
+	ok        bool
+	checkedAt time.Time
+}
+
 // Pool manages multi-provider API keys, cooldowns, round-robin balancing, and ambient token budgets.
 type Pool struct {
 	mu           sync.Mutex
@@ -77,6 +82,9 @@ type Pool struct {
 	ambientQuota float64
 	lastRefill   time.Time
 	density      int // 0..100
+
+	healthMu    sync.Mutex
+	localHealth map[string]localHealthEntry
 }
 
 func NewPool(db *sql.DB) (*Pool, error) {
@@ -86,9 +94,10 @@ func NewPool(db *sql.DB) (*Pool, error) {
 		keys:         make(map[string][]*KeyEntry),
 		rrIndex:      make(map[string]int),
 		routes:       make(map[string]RoleRoute),
-		ambientQuota: 5.0,
+		ambientQuota: 0.0,
 		lastRefill:   time.Now(),
 		density:      45,
+		localHealth:  make(map[string]localHealthEntry),
 	}
 	if err := p.Reload(); err != nil {
 		return nil, err
@@ -165,7 +174,8 @@ func (p *Pool) SetAmbientDensity(density int) {
 	p.density = density
 }
 
-// AllowAmbientCall implements a Token Bucket limiter controlled by the "Densidade de Vida da Cidade" slider.
+// AllowAmbientCall implements a strict anti-spam Token Bucket controlled by "Densidade de Vida da Cidade":
+// 0% disabled; 1..100% scales smoothly from 1 ambient event every 180s to 1 every 90s (max burst 1).
 func (p *Pool) AllowAmbientCall() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -176,17 +186,62 @@ func (p *Pool) AllowAmbientCall() bool {
 	elapsed := now.Sub(p.lastRefill).Seconds()
 	p.lastRefill = now
 
-	// At 100% density: ~12 ambient calls/min (0.2/sec), max burst 5. At 45%: ~5 calls/min.
-	ratePerSec := (float64(p.density) / 100.0) * 0.20
-	p.ambientQuota += elapsed * ratePerSec
-	if p.ambientQuota > 5.0 {
-		p.ambientQuota = 5.0
+	intervalSec := 180.0 - (float64(p.density)/100.0)*90.0
+	if intervalSec < 90.0 {
+		intervalSec = 90.0
+	}
+	p.ambientQuota += elapsed / intervalSec
+	if p.ambientQuota > 1.0 {
+		p.ambientQuota = 1.0
 	}
 	if p.ambientQuota >= 1.0 {
 		p.ambientQuota -= 1.0
 		return true
 	}
 	return false
+}
+
+func isLocalProviderURL(baseURL string) bool {
+	low := strings.ToLower(strings.TrimSpace(baseURL))
+	return strings.HasPrefix(low, "http://127.0.0.1") ||
+		strings.HasPrefix(low, "http://localhost") ||
+		strings.HasPrefix(low, "http://[::1]")
+}
+
+// IsLocalServerHealthy verifies a keyless localhost HTTP server (kokoro, piper, ollama, etc.)
+// actually responds HTTP 200 before allowing it as a candidate (cached for 15s).
+func (p *Pool) IsLocalServerHealthy(baseURL string) bool {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return false
+	}
+	p.healthMu.Lock()
+	if ent, ok := p.localHealth[base]; ok && time.Since(ent.checkedAt) < 15*time.Second {
+		p.healthMu.Unlock()
+		return ent.ok
+	}
+	p.healthMu.Unlock()
+
+	client := &http.Client{Timeout: 350 * time.Millisecond}
+	healthy := false
+	for _, path := range []string{"/models", "/health", "/voices", ""} {
+		resp, err := client.Get(base + path)
+		if err != nil {
+			// Connection refused / timeout -> server is not running on this port
+			break
+		}
+		code := resp.StatusCode
+		_ = resp.Body.Close()
+		if code == http.StatusOK {
+			healthy = true
+			break
+		}
+	}
+
+	p.healthMu.Lock()
+	p.localHealth[base] = localHealthEntry{ok: healthy, checkedAt: time.Now()}
+	p.healthMu.Unlock()
+	return healthy
 }
 
 func (p *Pool) AddKey(providerID, label, plaintext string) (KeyEntry, error) {
@@ -250,6 +305,9 @@ func (p *Pool) UpdateProvider(id, baseURL, defaultModel string, enabled bool) er
 	if err != nil {
 		return err
 	}
+	p.healthMu.Lock()
+	p.localHealth = make(map[string]localHealthEntry)
+	p.healthMu.Unlock()
 	return p.Reload()
 }
 
@@ -287,6 +345,9 @@ func (p *Pool) CandidatesForRole(role string) []RouteCandidate {
 			model = pr.DefaultModel
 		}
 		if !pr.RequiresKey {
+			if isLocalProviderURL(pr.BaseURL) && !p.IsLocalServerHealthy(pr.BaseURL) {
+				return
+			}
 			tag := provID + "|" + model + "|0"
 			if !seen[tag] {
 				seen[tag] = true
@@ -364,6 +425,9 @@ func (p *Pool) CandidatesForProvider(provID, model string) []RouteCandidate {
 		model = pr.DefaultModel
 	}
 	if !pr.RequiresKey {
+		if isLocalProviderURL(pr.BaseURL) && !p.IsLocalServerHealthy(pr.BaseURL) {
+			return nil
+		}
 		return []RouteCandidate{{Provider: pr, Model: model, KeyID: 0, KeyLabel: "Local / Sem Chave"}}
 	}
 	list := p.keys[provID]

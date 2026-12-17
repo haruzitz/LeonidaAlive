@@ -11,9 +11,12 @@ import (
 
 	"github.com/haruzitz/leonida-alive/daemon/internal/ai/llm"
 	"github.com/haruzitz/leonida-alive/daemon/internal/ai/pool"
+	"github.com/haruzitz/leonida-alive/daemon/internal/ai/tts"
 	"github.com/haruzitz/leonida-alive/daemon/internal/memory"
 	"github.com/haruzitz/leonida-alive/daemon/internal/pipeline"
 )
+
+const MaxWorldSimPayloadBytes = 7500 // Strictly < 8 KB for VISE Luau event bus safety
 
 // Engine runs organic living-world simulation: NPC↔NPC street chatter, gossip graph propagation,
 // LeonidaGram social feed, Leonida News bulletins, and persistent NPC SMS/ally actions.
@@ -21,9 +24,11 @@ type Engine struct {
 	store     *memory.Store
 	pool      *pool.Pool
 	llmRouter *llm.Router
+	voiceMgr  *tts.VoiceManager
 	orch      *pipeline.Orchestrator
 
 	mu             sync.Mutex
+	lastAmbientAt  time.Time
 	onPhone        func(kind string, payload any)
 	onWorldSim     func(summary map[string]any)
 	onAction       func(npcHandle uint32, npcID, action, mood string)
@@ -37,6 +42,27 @@ func NewEngine(store *memory.Store, p *pool.Pool, llmR *llm.Router, orch *pipeli
 		llmRouter: llmR,
 		orch:      orch,
 	}
+}
+
+func (e *Engine) SetVoiceManager(vm *tts.VoiceManager) {
+	e.mu.Lock()
+	e.voiceMgr = vm
+	e.mu.Unlock()
+}
+
+// MinAmbientInterval maps CityLifeDensity (1..100%) to a strict 180s..90s cooldown so worldsim never spams APIs.
+func MinAmbientInterval(density int) time.Duration {
+	if density <= 0 {
+		return 0
+	}
+	if density > 100 {
+		density = 100
+	}
+	sec := 180 - (density*90)/100
+	if sec < 90 {
+		sec = 90
+	}
+	return time.Duration(sec) * time.Second
 }
 
 func (e *Engine) SetCallbacks(
@@ -70,14 +96,37 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 }
 
-// Step performs one simulation tick gated by the City Life Density Token Bucket.
+// Step performs one simulation tick gated by a hard 90-180s interval + active nearby NPC presence + Token Bucket.
 func (e *Engine) Step(ctx context.Context) {
+	cfg := e.orch.Config()
+	if cfg.CityLifeDensity <= 0 || e.orch.IsBusyForAmbient() {
+		return
+	}
+	minGap := MinAmbientInterval(cfg.CityLifeDensity)
+
+	e.mu.Lock()
+	if !e.lastAmbientAt.IsZero() && time.Since(e.lastAmbientAt) < minGap {
+		e.mu.Unlock()
+		return
+	}
+	e.mu.Unlock()
+
+	snap := e.orch.LatestWorld()
+	if len(snap.NearbyNPCs) == 0 {
+		// Do not burn LLM quota when no pedestrians are nearby or game is disconnected
+		return
+	}
 	if !e.pool.AllowAmbientCall() {
 		return
 	}
+
+	e.mu.Lock()
+	e.lastAmbientAt = time.Now()
+	e.mu.Unlock()
+
 	choice := rand.Intn(100)
 	switch {
-	case choice < 40:
+	case choice < 50:
 		e.runAmbientChatter(ctx)
 	case choice < 75:
 		e.propagateExistingGossip()
@@ -477,18 +526,149 @@ func (e *Engine) broadcastSnapshot() {
 	if cb == nil {
 		return
 	}
-	npcs, _ := e.store.ListNPCs(16)
-	posts, _ := e.store.ListSocialPosts(10)
-	news, _ := e.store.ListNewsArticles(10)
-	gossip, _ := e.store.ListGossipGraph(8)
-	voices, _ := e.store.ListVoices()
-	cb(map[string]any{
+	cb(e.BuildCompactSnapshot())
+}
+
+// BuildCompactSnapshot constructs a lean summary strictly < 8 KB (< 7,500 bytes) so VISE's Luau event bus
+// never drops `leonida_alive:world_sim` regardless of how large the SQLite database grows.
+func (e *Engine) BuildCompactSnapshot() map[string]any {
+	e.mu.Lock()
+	vm := e.voiceMgr
+	e.mu.Unlock()
+
+	rawNPCs, _ := e.store.ListNPCs(6)
+	rawPosts, _ := e.store.ListSocialPosts(5)
+	rawNews, _ := e.store.ListNewsArticles(4)
+	rawGossip, _ := e.store.ListGossipGraph(4)
+
+	var rawVoices []memory.VoiceProfile
+	if vm != nil {
+		rawVoices = vm.ListReadyVoices()
+	} else {
+		allV, _ := e.store.ListVoices()
+		for _, v := range allV {
+			if v.Provider == "gemini" || v.Provider == "edge_tts" || v.Provider == "elevenlabs" || v.Provider == "inworld" || v.Provider == "openai" {
+				rawVoices = append(rawVoices, v)
+			}
+		}
+	}
+	if len(rawVoices) > 12 {
+		rawVoices = rawVoices[:12]
+	}
+
+	npcs := make([]map[string]any, 0, len(rawNPCs))
+	for _, n := range rawNPCs {
+		npcs = append(npcs, map[string]any{
+			"id":               n.ID,
+			"signature_hash":   n.SignatureHash,
+			"name":             truncateRunes(n.Name, 36),
+			"gender":           n.Gender,
+			"occupation":       truncateRunes(n.Occupation, 36),
+			"current_mood":     n.CurrentMood,
+			"last_zone":        truncateRunes(n.LastZone, 28),
+			"voice_profile_id": n.VoiceProfileID,
+			"current_thought":  truncateRunes(n.CurrentThought, 80),
+		})
+	}
+
+	posts := make([]map[string]any, 0, len(rawPosts))
+	for _, p := range rawPosts {
+		posts = append(posts, map[string]any{
+			"id":          p.ID,
+			"author_name": truncateRunes(p.AuthorName, 32),
+			"handle":      truncateRunes(p.Handle, 28),
+			"body":        truncateRunes(p.Body, 145),
+			"likes":       p.Likes,
+			"zone":        truncateRunes(p.Zone, 26),
+		})
+	}
+
+	news := make([]map[string]any, 0, len(rawNews))
+	for _, a := range rawNews {
+		lead := a.Lead
+		if lead == "" {
+			lead = a.Body
+		}
+		news = append(news, map[string]any{
+			"id":       a.ID,
+			"headline": truncateRunes(a.Headline, 84),
+			"lead":     truncateRunes(lead, 125),
+			"zone":     truncateRunes(a.Zone, 26),
+			"severity": a.Severity,
+		})
+	}
+
+	gossip := make([]map[string]any, 0, len(rawGossip))
+	for _, g := range rawGossip {
+		hops := len(g.Edges)
+		if hops < 1 {
+			hops = 1
+		}
+		gossip = append(gossip, map[string]any{
+			"id":        g.ID,
+			"topic":     truncateRunes(g.Topic, 28),
+			"summary":   truncateRunes(g.Summary, 115),
+			"hop_count": hops,
+		})
+	}
+
+	voices := make([]map[string]any, 0, len(rawVoices))
+	for _, v := range rawVoices {
+		voices = append(voices, map[string]any{
+			"id":           v.ID,
+			"display_name": truncateRunes(v.DisplayName, 44),
+			"provider":     v.Provider,
+			"gender":       v.Gender,
+		})
+	}
+
+	out := map[string]any{
 		"npcs":   npcs,
 		"posts":  posts,
 		"news":   news,
 		"gossip": gossip,
 		"voices": voices,
-	})
+	}
+
+	// Hard < 7,500-byte enforcement
+	for {
+		b, err := json.Marshal(out)
+		if err != nil || len(b) <= MaxWorldSimPayloadBytes {
+			break
+		}
+		switch {
+		case len(posts) > 2:
+			posts = posts[:len(posts)-1]
+			out["posts"] = posts
+		case len(news) > 2:
+			news = news[:len(news)-1]
+			out["news"] = news
+		case len(gossip) > 2:
+			gossip = gossip[:len(gossip)-1]
+			out["gossip"] = gossip
+		case len(npcs) > 3:
+			npcs = npcs[:len(npcs)-1]
+			out["npcs"] = npcs
+		case len(voices) > 4:
+			voices = voices[:len(voices)-1]
+			out["voices"] = voices
+		default:
+			break
+		}
+	}
+	return out
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(r[:maxRunes])
+	}
+	return string(r[:maxRunes-3]) + "..."
 }
 
 func makeHandle(name string) string {

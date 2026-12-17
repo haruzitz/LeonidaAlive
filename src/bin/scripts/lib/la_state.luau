@@ -6,9 +6,12 @@ export type SharedState = {
     lang: string,
     density: number,
     ambient_voice: boolean,
-    hud_open: boolean,
-    text_chat_open: boolean,
+    hud_toggle_seq: number,
+    open_tab_req: number,
+    text_chat_seq: number,
     text_chat_target_name: string,
+    text_chat_target_gender: string,
+    text_chat_target_role: string,
     text_chat_target_id: string,
     active_tab: number,
     hud_phase: string,
@@ -33,9 +36,12 @@ local state: SharedState = if type(restored) == "table"
         lang = "pt-BR",
         density = 45,
         ambient_voice = true,
-        hud_open = false,
-        text_chat_open = false,
+        hud_toggle_seq = 0,
+        open_tab_req = 0,
+        text_chat_seq = 0,
         text_chat_target_name = "Cidadão Próximo",
+        text_chat_target_gender = "male",
+        text_chat_target_role = "Morador",
         text_chat_target_id = "",
         active_tab = 1,
         hud_phase = "idle",
@@ -51,15 +57,14 @@ local state: SharedState = if type(restored) == "table"
         messages = {},
     }
 
-if state.ambient_voice == nil then
-    state.ambient_voice = true
-end
-if state.voices == nil then
-    state.voices = {}
-end
-if state.routes == nil then
-    state.routes = {}
-end
+if state.ambient_voice == nil then state.ambient_voice = true end
+if state.hud_toggle_seq == nil then state.hud_toggle_seq = 0 end
+if state.open_tab_req == nil then state.open_tab_req = 0 end
+if state.text_chat_seq == nil then state.text_chat_seq = 0 end
+if state.text_chat_target_gender == nil then state.text_chat_target_gender = "male" end
+if state.text_chat_target_role == nil then state.text_chat_target_role = "Morador" end
+if state.voices == nil then state.voices = {} end
+if state.routes == nil then state.routes = {} end
 
 vise.hot.keep(function()
     return state
@@ -107,29 +112,29 @@ function M.bind_events(on_phone_sync: ((kind: string, payload: any) -> ())?)
         if type(p.voices) == "table" then state.voices = p.voices end
     end))
     table.insert(tokens, vise.events.on("leonida_alive:toggle_hud", function(_p: any)
-        state.hud_open = not state.hud_open
+        state.hud_toggle_seq += 1
+    end))
+    table.insert(tokens, vise.events.on("leonida_alive:open_tab", function(p: any)
+        if type(p) == "table" and type(p.tab) == "number" then
+            state.open_tab_req = p.tab
+        end
     end))
     table.insert(tokens, vise.events.on("leonida_alive:toggle_text_chat", function(p: any)
         if type(p) == "table" then
-            if type(p.open) == "boolean" then
-                state.text_chat_open = p.open
-            else
-                state.text_chat_open = not state.text_chat_open
-            end
             if type(p.target_name) == "string" and p.target_name ~= "" then
                 state.text_chat_target_name = p.target_name
+            end
+            if type(p.target_gender) == "string" and p.target_gender ~= "" then
+                state.text_chat_target_gender = p.target_gender
+            end
+            if type(p.target_role) == "string" and p.target_role ~= "" then
+                state.text_chat_target_role = p.target_role
             end
             if type(p.target_id) == "string" then
                 state.text_chat_target_id = p.target_id
             end
-        else
-            state.text_chat_open = not state.text_chat_open
         end
-    end))
-    table.insert(tokens, vise.events.on("leonida_alive:text_input_state", function(p: any)
-        if type(p) == "table" and type(p.open) == "boolean" then
-            state.text_chat_open = p.open
-        end
+        state.text_chat_seq += 1
     end))
     table.insert(tokens, vise.events.on("leonida_alive:phone_sync", function(p: any)
         if type(p) ~= "table" then return end
@@ -137,13 +142,13 @@ function M.bind_events(on_phone_sync: ((kind: string, payload: any) -> ())?)
         local data = p.payload
         if kind == "social_post" and type(data) == "table" then
             table.insert(state.posts, 1, data)
-            if #state.posts > 30 then table.remove(state.posts) end
+            if #state.posts > 20 then table.remove(state.posts) end
         elseif kind == "breaking_news" and type(data) == "table" then
             table.insert(state.news, 1, data)
-            if #state.news > 20 then table.remove(state.news) end
+            if #state.news > 15 then table.remove(state.news) end
         elseif kind == "sms" and type(data) == "table" then
             table.insert(state.messages, 1, data)
-            if #state.messages > 40 then table.remove(state.messages) end
+            if #state.messages > 25 then table.remove(state.messages) end
         end
         if on_phone_sync then
             on_phone_sync(kind, data)

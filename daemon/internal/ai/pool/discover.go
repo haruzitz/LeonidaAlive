@@ -49,10 +49,11 @@ func (p *Pool) DiscoverModels(ctx context.Context, providerID string) ([]string,
 	}
 	if apiKey != "" {
 		if providerID == "gemini" && !strings.HasSuffix(baseURL, "/openai") {
-			if strings.HasPrefix(apiKey, "AQ.") || strings.HasPrefix(apiKey, "ya29.") {
+			if strings.HasPrefix(apiKey, "ya29.") {
 				req.Header.Set("Authorization", "Bearer "+apiKey)
+			} else {
+				req.Header.Set("x-goog-api-key", apiKey)
 			}
-			req.Header.Set("x-goog-api-key", apiKey)
 		} else if providerID == "elevenlabs" {
 			req.Header.Set("xi-api-key", apiKey)
 		} else {

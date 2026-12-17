@@ -49,9 +49,10 @@ $AsiSrc = @(
     (Join-Path $Root "native-asi\src\world_scanner.cpp"),
     (Join-Path $Root "native-asi\src\npc_actions.cpp"),
     (Join-Path $Root "native-asi\src\hud_overlay.cpp"),
+    (Join-Path $Root "native-asi\src\win32_gdi_overlay.cpp"),
     (Join-Path $Root "native-asi\src\plugin_main.cpp")
 )
-& $Zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -shared "-I$Inc1" "-I$Inc2" "-I$Inc3" @AsiSrc -lwinmm -o (Join-Path $Root "build\LeonidaAlive.dll")
+& $Zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -shared "-I$Inc1" "-I$Inc2" "-I$Inc3" @AsiSrc -lwinmm -lgdiplus -lgdi32 -luser32 -lole32 -o (Join-Path $Root "build\LeonidaAlive.dll")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item -Force (Join-Path $Root "build\LeonidaAlive.dll") (Join-Path $Root "src\bin\plugins\LeonidaAlive.asi")
 

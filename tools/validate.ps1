@@ -69,12 +69,26 @@ try {
         $fs = [System.IO.File]::Create($dst)
         try { $s.CopyTo($fs) } finally { $fs.Dispose(); $s.Dispose() }
     }
+    foreach ($entry in $z.Entries) {
+        if ($entry.FullName.StartsWith($ZipRoot + "scripts/lib/ui_kit") -and $entry.Name -ne "") {
+            $rel = $entry.FullName.Substring($ZipRoot.Length)
+            $dst = Join-Path $CacheDir ($rel -replace '/', '\')
+            $p = Split-Path -Parent $dst
+            if (-not (Test-Path $p)) { New-Item -ItemType Directory -Force -Path $p | Out-Null }
+            $s = $entry.Open()
+            $fs = [System.IO.File]::Create($dst)
+            try { $s.CopyTo($fs) } finally { $fs.Dispose(); $s.Dispose() }
+        }
+    }
 } finally {
     $z.Dispose()
 }
 
 Copy-Item -Recurse -Force (Join-Path $OurScripts "*") $StageScripts
-$LuauFiles = @(Get-ChildItem -LiteralPath $StageScripts -Recurse -Filter "*.luau" | ForEach-Object { $_.FullName })
+$LuauFiles = @($LuauSourceFiles | ForEach-Object {
+    $relFromOur = $_.FullName.Substring($OurScripts.Length).TrimStart('\', '/')
+    Join-Path $StageScripts $relFromOur
+})
 $ValidatorPy = Join-Path $CacheDir "tools\validate-luau-scripts.py"
 $ArgsList = @($ValidatorPy) + $LuauFiles + @("--check")
 if ($Strict) { $ArgsList += "--strict" }

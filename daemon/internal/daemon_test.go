@@ -292,10 +292,14 @@ func TestV110ModelsAutoDiscoveryKeybindsAndP0Preemption(t *testing.T) {
 	}
 
 	// Mock /models endpoint for auto-discovery
-	var sawBearerAQ bool
+	var sawXGoogAQ bool
+	var sawUnexpectedBearer bool
 	mockModelsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer AQ.") {
-			sawBearerAQ = true
+		if strings.HasPrefix(r.Header.Get("x-goog-api-key"), "AQ.") {
+			sawXGoogAQ = true
+		}
+		if r.Header.Get("Authorization") != "" {
+			sawUnexpectedBearer = true
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-3.1-flash-lite"},{"name":"models/gemini-3.8-flash-tts"}]}`))
@@ -309,8 +313,8 @@ func TestV110ModelsAutoDiscoveryKeybindsAndP0Preemption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiscoverModels failed: %v", err)
 	}
-	if !sawBearerAQ || len(discovered) != 2 || discovered[0] != "gemini-3.1-flash-lite" {
-		t.Fatalf("unexpected discovery: sawAQ=%v models=%v", sawBearerAQ, discovered)
+	if !sawXGoogAQ || sawUnexpectedBearer || len(discovered) != 2 || discovered[0] != "gemini-3.1-flash-lite" {
+		t.Fatalf("unexpected discovery: sawXGoogAQ=%v sawUnexpectedBearer=%v models=%v", sawXGoogAQ, sawUnexpectedBearer, discovered)
 	}
 
 	// Verify P2 ambient session is immediately cancelled on CancelActive / P0 preemption

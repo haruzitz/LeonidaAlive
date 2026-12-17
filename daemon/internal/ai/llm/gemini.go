@@ -29,10 +29,8 @@ func applyGeminiAuth(req *http.Request, apiKey string) {
 	if k == "" {
 		return
 	}
-	if strings.HasPrefix(k, "AQ.") || strings.HasPrefix(k, "ya29.") {
+	if strings.HasPrefix(k, "ya29.") {
 		req.Header.Set("Authorization", "Bearer "+k)
-		// Some Google AI Studio endpoints also accept x-goog-api-key for AQ.* keys
-		req.Header.Set("x-goog-api-key", k)
 	} else {
 		req.Header.Set("x-goog-api-key", k)
 	}

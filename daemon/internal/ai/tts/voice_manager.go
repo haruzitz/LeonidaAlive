@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/haruzitz/leonida-alive/daemon/internal/ai/pool"
@@ -29,6 +31,13 @@ type VoiceManager struct {
 	openaiCompat *OpenAICompatTTSClient
 	piper        *PiperClient
 	edge         *EdgeNeuralClient
+
+	diagMu       sync.RWMutex
+	lastProvider string
+	lastError    string
+	lastErrorAt  int64
+	okCount      int64
+	errCount     int64
 }
 
 func NewVoiceManager(store *memory.Store, p *pool.Pool, dataDir string) *VoiceManager {
@@ -54,51 +63,187 @@ func (vm *VoiceManager) CustomDir() string {
 	return vm.customDir
 }
 
-// EnsureVoiceForNPC deterministically assigns a matching gender/age/PT-BR neural voice to an NPC and persists it.
-func (vm *VoiceManager) EnsureVoiceForNPC(npc *memory.NPC) (memory.VoiceProfile, error) {
-	if npc.VoiceProfileID != "" {
-		if vp, err := vm.store.GetVoice(npc.VoiceProfileID); err == nil {
-			return vp, nil
+func (vm *VoiceManager) isProviderReady(provID string) bool {
+	if provID == "edge_tts" {
+		if blocked, _ := vm.edge.IsBlocked(); blocked {
+			return false
 		}
 	}
+	return len(vm.pool.CandidatesForProvider(provID, "")) > 0
+}
+
+func isOfflineLocalTTSProvider(provID string) bool {
+	switch provID {
+	case "kokoro", "piper", "chatterbox", "qwen3_tts", "f5_tts", "orpheus_tts", "pocket_tts":
+		return true
+	default:
+		return false
+	}
+}
+
+// ListReadyVoices returns only voices whose provider is currently configured & online
+// (never exposing unconfigured offline local TTS voices like kokoro/piper unless their local server responds HTTP 200).
+func (vm *VoiceManager) ListReadyVoices() []memory.VoiceProfile {
 	voices, err := vm.store.ListVoices()
 	if err != nil || len(voices) == 0 {
-		return memory.VoiceProfile{ID: "edge_antonio", Provider: "edge_tts", ProviderVoiceID: "pt-BR-AntonioNeural"}, nil
+		return nil
 	}
-
-	// Prefer voices whose provider is currently ready (has key or requires no key).
 	ready := make([]memory.VoiceProfile, 0, len(voices))
 	for _, v := range voices {
-		if len(vm.pool.CandidatesForProvider(v.Provider, "")) > 0 {
+		if vm.isProviderReady(v.Provider) {
 			ready = append(ready, v)
 		}
 	}
-	if len(ready) == 0 {
-		ready = voices
+	if len(ready) > 0 {
+		return ready
 	}
+	// If no provider has keys yet and edge_tts is blocked, expose non-offline cloud/edge templates rather than dead local servers
+	fallback := make([]memory.VoiceProfile, 0, len(voices))
+	for _, v := range voices {
+		if !isOfflineLocalTTSProvider(v.Provider) {
+			fallback = append(fallback, v)
+		}
+	}
+	return fallback
+}
 
-	gender := strings.ToLower(npc.Gender)
-	filtered := make([]memory.VoiceProfile, 0, len(ready))
-	for _, v := range ready {
-		if gender == "male" || gender == "female" {
-			if strings.EqualFold(v.Gender, gender) || v.Gender == "any" {
-				filtered = append(filtered, v)
+func (vm *VoiceManager) StatusSnapshot() map[string]any {
+	edgeBlocked, edgeErr := vm.edge.IsBlocked()
+	ready := vm.ListReadyVoices()
+	vm.diagMu.RLock()
+	defer vm.diagMu.RUnlock()
+	return map[string]any{
+		"ready_voice_count": len(ready),
+		"gemini_ready":      vm.isProviderReady("gemini"),
+		"edge_blocked":      edgeBlocked,
+		"edge_error":        edgeErr,
+		"last_provider":     vm.lastProvider,
+		"last_error":        vm.lastError,
+		"last_error_at":     vm.lastErrorAt,
+		"success_count":     vm.okCount,
+		"error_count":       vm.errCount,
+	}
+}
+
+func (vm *VoiceManager) recordSuccess(provID string) {
+	vm.diagMu.Lock()
+	vm.lastProvider = provID
+	vm.lastError = ""
+	vm.okCount++
+	vm.diagMu.Unlock()
+}
+
+func (vm *VoiceManager) recordError(errMsg string) {
+	vm.diagMu.Lock()
+	vm.lastError = errMsg
+	vm.lastErrorAt = time.Now().UnixMilli()
+	vm.errCount++
+	vm.diagMu.Unlock()
+}
+
+func normalizeNPCGender(g string) string {
+	switch strings.ToLower(strings.TrimSpace(g)) {
+	case "female", "f", "mulher":
+		return "female"
+	default:
+		return "male"
+	}
+}
+
+func genderMatches(voiceGender, npcGender string) bool {
+	vg := strings.ToLower(strings.TrimSpace(voiceGender))
+	return vg == "" || vg == "any" || vg == npcGender
+}
+
+// EnsureVoiceForNPC deterministically assigns a healthy, gender-matched PT-BR neural voice to an NPC.
+// Never assigns unconfigured offline providers (kokoro/piper/etc.), and automatically upgrades default edge_* voices
+// to gender-matched Gemini TTS voices (Puck/Charon/Fenrir for men; Zephyr/Kore/Aoede for women) when Gemini is ready.
+func (vm *VoiceManager) EnsureVoiceForNPC(npc *memory.NPC) (memory.VoiceProfile, error) {
+	npcGender := normalizeNPCGender(npc.Gender)
+	geminiReady := vm.isProviderReady("gemini")
+
+	if npc.VoiceProfileID != "" {
+		if vp, err := vm.store.GetVoice(npc.VoiceProfileID); err == nil {
+			providerOK := vm.isProviderReady(vp.Provider)
+			genderOK := vp.IsCustom || genderMatches(vp.Gender, npcGender)
+			shouldUpgradeEdge := geminiReady && !vp.IsCustom && vp.Provider == "edge_tts"
+			if providerOK && genderOK && !shouldUpgradeEdge {
+				return vp, nil
 			}
 		}
 	}
-	if len(filtered) == 0 {
-		filtered = ready
+
+	ready := vm.ListReadyVoices()
+	if len(ready) == 0 {
+		if npcGender == "female" {
+			return memory.VoiceProfile{ID: "gemini_zephyr", Provider: "gemini", ProviderVoiceID: "Zephyr", Gender: "female"}, nil
+		}
+		return memory.VoiceProfile{ID: "gemini_puck", Provider: "gemini", ProviderVoiceID: "Puck", Gender: "male"}, nil
 	}
 
-	h := sha1.Sum([]byte(npc.SignatureHash + "|" + npc.ID))
-	idx := int(h[0]) % len(filtered)
-	chosen := filtered[idx]
+	// Prefer active cloud key providers (Gemini, ElevenLabs, Inworld, OpenAI) over keyless Edge TTS
+	var cloudPool, edgePool []memory.VoiceProfile
+	for _, v := range ready {
+		if !genderMatches(v.Gender, npcGender) {
+			continue
+		}
+		if v.Provider == "edge_tts" {
+			edgePool = append(edgePool, v)
+		} else {
+			cloudPool = append(cloudPool, v)
+		}
+	}
+
+	candidates := cloudPool
+	if len(candidates) == 0 {
+		candidates = edgePool
+	}
+	if len(candidates) == 0 {
+		candidates = ready
+	}
+
+	h := sha1.Sum([]byte(npc.SignatureHash + "|" + npc.ID + "|" + npcGender))
+	idx := int(h[0]) % len(candidates)
+	chosen := candidates[idx]
 	npc.VoiceProfileID = chosen.ID
-	_ = vm.store.SetNPCVoice(npc.ID, chosen.ID)
+	if npc.ID != "" {
+		_ = vm.store.SetNPCVoice(npc.ID, chosen.ID)
+	}
 	return chosen, nil
 }
 
-// SynthesizeForVoice synthesizes text using the NPC's assigned voice, falling back smoothly across providers if needed.
+func fallbackVoiceForProvider(provID, gender string) (string, string) {
+	isFemale := normalizeNPCGender(gender) == "female"
+	switch provID {
+	case "gemini":
+		if isFemale {
+			return "Zephyr", "Fale em português do Brasil natural, claro e expressivo."
+		}
+		return "Puck", "Fale em português do Brasil natural, firme e coloquial."
+	case "openai":
+		if isFemale {
+			return "nova", ""
+		}
+		return "onyx", ""
+	case "edge_tts":
+		if isFemale {
+			return "pt-BR-FranciscaNeural", ""
+		}
+		return "pt-BR-AntonioNeural", ""
+	case "kokoro":
+		if isFemale {
+			return "pf_dora", ""
+		}
+		return "pm_alex", ""
+	case "piper":
+		return "pt_BR-faber-medium", ""
+	default:
+		return "", ""
+	}
+}
+
+// SynthesizeForVoice synthesizes text using the NPC's assigned voice, falling back smoothly across active providers
+// while strictly preserving the NPC's real gender (male/female).
 func (vm *VoiceManager) SynthesizeForVoice(ctx context.Context, vp memory.VoiceProfile, text, emotion string) (SynthResult, error) {
 	req := SynthRequest{
 		Text:        text,
@@ -108,46 +253,64 @@ func (vm *VoiceManager) SynthesizeForVoice(ctx context.Context, vp memory.VoiceP
 		CloneWav:    vp.CloneWavDir,
 	}
 
+	tried := make(map[string]bool)
+	var errs []string
+
+	tryCand := func(cand pool.RouteCandidate, r SynthRequest) (SynthResult, bool) {
+		keyTag := cand.Provider.ID + "|" + cand.Model + "|" + strconv.FormatInt(cand.KeyID, 10)
+		if tried[keyTag] {
+			return SynthResult{}, false
+		}
+		tried[keyTag] = true
+
+		t0 := time.Now()
+		pcm, err := vm.invokeProvider(ctx, cand, r)
+		if err == nil && len(pcm) > 0 {
+			lat := time.Since(t0).Milliseconds()
+			vm.pool.ReportSuccess(cand.KeyID, lat)
+			vm.recordSuccess(cand.Provider.ID)
+			return SynthResult{PCM24kMono: pcm, ProviderID: cand.Provider.ID, VoiceID: r.VoiceID, LatencyMs: lat}, true
+		}
+		reportTTSError(vm.pool, cand.KeyID, err)
+		if err != nil {
+			errs = append(errs, cand.Provider.ID+": "+trimDiagErr(err.Error()))
+		}
+		return SynthResult{}, false
+	}
+
 	// 1. Try primary voice's provider across all its pool keys
-	cands := vm.pool.CandidatesForProvider(vp.Provider, "")
-	for _, cand := range cands {
-		t0 := time.Now()
-		pcm, err := vm.invokeProvider(ctx, cand, req)
-		if err == nil && len(pcm) > 0 {
-			lat := time.Since(t0).Milliseconds()
-			vm.pool.ReportSuccess(cand.KeyID, lat)
-			return SynthResult{PCM24kMono: pcm, ProviderID: cand.Provider.ID, VoiceID: vp.ProviderVoiceID, LatencyMs: lat}, nil
+	for _, cand := range vm.pool.CandidatesForProvider(vp.Provider, "") {
+		if res, ok := tryCand(cand, req); ok {
+			return res, nil
 		}
-		reportTTSError(vm.pool, cand.KeyID, err)
 	}
 
-	// 2. Try configured tts_fallback role candidates (matching gender on edge_tts if needed)
-	fbCands := vm.pool.CandidatesForRole("tts_fallback")
-	for _, cand := range fbCands {
-		fbReq := req
-		if cand.Provider.ID == "edge_tts" {
-			if strings.EqualFold(vp.Gender, "female") {
-				fbReq.VoiceID = "pt-BR-FranciscaNeural"
-			} else {
-				fbReq.VoiceID = "pt-BR-AntonioNeural"
+	// 2. Try configured tts_primary & tts_fallback role candidates with gender-matched voice IDs
+	for _, role := range []string{"tts_primary", "tts_fallback"} {
+		for _, cand := range vm.pool.CandidatesForRole(role) {
+			fbReq := req
+			vid, style := fallbackVoiceForProvider(cand.Provider.ID, vp.Gender)
+			if vid != "" {
+				fbReq.VoiceID = vid
 			}
-		} else {
-			fbReq.VoiceID = ""
+			if fbReq.StylePrompt == "" && style != "" {
+				fbReq.StylePrompt = style
+			}
+			if res, ok := tryCand(cand, fbReq); ok {
+				return res, nil
+			}
 		}
-		t0 := time.Now()
-		pcm, err := vm.invokeProvider(ctx, cand, fbReq)
-		if err == nil && len(pcm) > 0 {
-			lat := time.Since(t0).Milliseconds()
-			vm.pool.ReportSuccess(cand.KeyID, lat)
-			return SynthResult{PCM24kMono: pcm, ProviderID: cand.Provider.ID, VoiceID: fbReq.VoiceID, LatencyMs: lat}, nil
-		}
-		reportTTSError(vm.pool, cand.KeyID, err)
 	}
 
-	return SynthResult{}, errors.New("todos os provedores TTS falharam")
+	msg := "nenhum provedor TTS ativo (adicione chave Gemini/OpenAI/ElevenLabs em http://127.0.0.1:8787)"
+	if len(errs) > 0 {
+		msg = strings.Join(errs, " | ")
+	}
+	vm.recordError(msg)
+	return SynthResult{}, errors.New(msg)
 }
 
-// PreviewVoice generates (or returns cached) WAV audio bytes for listening in the HUD / Dashboard.
+// PreviewVoice generates WAV audio bytes for listening in the HUD / Dashboard.
 func (vm *VoiceManager) PreviewVoice(ctx context.Context, voiceID, sampleText string) ([]byte, error) {
 	vp, err := vm.store.GetVoice(voiceID)
 	if err != nil {
@@ -195,4 +358,12 @@ func reportTTSError(p *pool.Pool, keyID int64, err error) {
 		return
 	}
 	p.ReportFailure(keyID, 0, nil, err.Error())
+}
+
+func trimDiagErr(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 140 {
+		return s[:140] + "..."
+	}
+	return s
 }

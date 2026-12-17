@@ -10,7 +10,7 @@ Push-Location $Root
 
 $ModJson = Get-Content -LiteralPath (Join-Path $Root "mod.json") -Raw | ConvertFrom-Json
 $Ver = $ModJson.version
-if (-not $Ver) { $Ver = "1.1.0" }
+if (-not $Ver) { $Ver = "1.2.0" }
 $Tag = "v$Ver"
 
 function Test-GhCommand {
@@ -81,7 +81,7 @@ try {
                 "release", "create", $Tag, $zip, $sums,
                 "--repo", "haruzitz/LeonidaAlive",
                 "--title", "Leonida Alive $Tag",
-                "--notes", "Leonida Alive $Tag para GTA VI 1.0.2.1 (VISE 0.6+/0.7+ & ViceHook): scanner multi-NPC ITEMSETS, conversas NPC-NPC com voz 3D real, lip-sync frame-synced, acoes completas, modelos 2026 com auto-descoberta, chat texto in-game e icones PNG para vise-apps."
+                "--notes", "Leonida Alive $Tag para GTA VI 1.0.2.1 (VISE 0.6+/0.7+ & ViceHook): correcao do crash 0xC0000005 em natives, HUD transparente Win32 GDI+ com VU meter e preview de alvo (funciona com enable_overlay=false), menu escuro e teclado via ui_kit.luau, tabela real de 1.492 peds com selecao por cone de camera, Gemini 3.8 TTS anti-mudo, fix de reasoning na Groq, anti-spam worldsim (90-180s) e payload < 8 KB."
             ) -Label "gh release create"
         }
     }

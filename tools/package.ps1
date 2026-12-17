@@ -9,7 +9,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $Root = Split-Path -Parent $PSScriptRoot
 $ModJson = Get-Content -LiteralPath (Join-Path $Root "mod.json") -Raw | ConvertFrom-Json
 $Ver = $ModJson.version
-if (-not $Ver) { $Ver = "1.1.0" }
+if (-not $Ver) { $Ver = "1.2.0" }
 
 $BinDir = Join-Path $Root "src\bin"
 $LocalesDst = Join-Path $BinDir "plugins\LeonidaAlive\locales"
@@ -30,6 +30,12 @@ New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "bin"), (Join-Pat
 
 Copy-Item -Force (Join-Path $Root "mod.json") $StageDir
 Copy-Item -Force (Join-Path $Root "README.md") $StageDir
+if (Test-Path -LiteralPath (Join-Path $Root "THIRD-PARTY.md")) {
+    Copy-Item -Force (Join-Path $Root "THIRD-PARTY.md") $StageDir
+}
+if (Test-Path -LiteralPath (Join-Path $Root "LICENSE")) {
+    Copy-Item -Force (Join-Path $Root "LICENSE") $StageDir
+}
 Copy-Item -Force (Join-Path $Root "docs\*.md") (Join-Path $StageDir "docs")
 Copy-Item -Recurse -Force (Join-Path $BinDir "*") (Join-Path $StageDir "bin")
 
