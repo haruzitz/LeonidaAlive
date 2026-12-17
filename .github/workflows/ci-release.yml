@@ -1,0 +1,97 @@
+name: Build & Release (Leonida Alive)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: daemon/go.sum
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+
+      - name: Run Go tests & build leonida-daemon.exe
+        shell: pwsh
+        run: |
+          Push-Location daemon
+          go test -v ./...
+          New-Item -ItemType Directory -Force ..\src\bin\plugins\LeonidaAlive | Out-Null
+          go build -ldflags="-s -w" -o ..\src\bin\plugins\LeonidaAlive\leonida-daemon.exe .\cmd\leonida-daemon
+          Pop-Location
+
+      - name: Build LeonidaAlive.asi & run C++20 unit tests
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build, src\bin\plugins | Out-Null
+          $asiSrc = @(
+            "native-asi/src/ipc_client.cpp",
+            "native-asi/src/lipsync.cpp",
+            "native-asi/src/spatial_audio.cpp",
+            "native-asi/src/world_scanner.cpp",
+            "native-asi/src/npc_actions.cpp",
+            "native-asi/src/hud_overlay.cpp",
+            "native-asi/src/plugin_main.cpp"
+          )
+          zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -shared -Inative-asi/include -Inative-asi/src -Inative-asi/third_party @asiSrc -lwinmm -o build/LeonidaAlive.dll
+          Copy-Item -Force build/LeonidaAlive.dll src/bin/plugins/LeonidaAlive.asi
+
+          $testSrc = @(
+            "native-asi/src/lipsync.cpp",
+            "native-asi/src/spatial_audio.cpp",
+            "native-asi/src/world_scanner.cpp",
+            "native-asi/src/npc_actions.cpp",
+            "native-asi/tests/test_native_core.cpp"
+          )
+          zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -Inative-asi/include -Inative-asi/src -Inative-asi/third_party @testSrc -lwinmm -o build/test_native_core.exe
+          ./build/test_native_core.exe
+
+      - name: Verify Luau < 256 KB & no xinput1_4.dll
+        shell: pwsh
+        run: |
+          $luau = Get-ChildItem -LiteralPath src\bin\scripts -Recurse -Filter "*.luau"
+          foreach ($f in $luau) {
+            if ($f.Length -ge 262144) { throw "Luau file exceeds 256 KB: $($f.Name)" }
+          }
+          if (Get-ChildItem -LiteralPath src\bin -Recurse -Filter "xinput1_4.dll") {
+            throw "Forbidden xinput1_4.dll found!"
+          }
+
+      - name: Package ZIP & SHA256
+        shell: powershell
+        run: |
+          .\tools\package.ps1
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LeonidaAlive-windows-x64
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
