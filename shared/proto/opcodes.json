@@ -1,0 +1,46 @@
+{
+  "pipe_name": "\\\\.\\pipe\\LeonidaAliveIPC",
+  "framing": {
+    "header_bytes": 9,
+    "fields": ["length_u32_le", "opcode_u8", "corr_id_u32_le"]
+  },
+  "opcodes": {
+    "0x01": "HELLO_ASI",
+    "0x02": "HELLO_DAEMON",
+    "0x03": "HEARTBEAT",
+    "0x10": "WORLD_SNAPSHOT",
+    "0x11": "WORLD_EVENT",
+    "0x12": "PTT_START",
+    "0x13": "PTT_STOP",
+    "0x14": "TEXT_CHAT",
+    "0x15": "CANCEL_SPEECH",
+    "0x16": "CONFIG_PATCH",
+    "0x17": "UI_COMMAND",
+    "0x20": "HUD_STATE_PUSH",
+    "0x21": "STT_RESULT",
+    "0x22": "NPC_ACTION_CMD",
+    "0x23": "PHONE_SYNC",
+    "0x24": "KEY_HEALTH_PUSH",
+    "0x25": "WORLD_SIM_PUSH",
+    "0x80": "AUDIO_PCM_CHUNK"
+  },
+  "audio_pcm_header_bytes": 20,
+  "audio_format": {
+    "sample_rate": 24000,
+    "bits_per_sample": 16,
+    "channels": 1,
+    "encoding": "pcm_s16le"
+  },
+  "vise_event_bus": {
+    "asi_to_luau": [
+      "leonida_alive:hud_state",
+      "leonida_alive:phone_sync",
+      "leonida_alive:world_sim",
+      "leonida_alive:key_health",
+      "leonida_alive:npc_list"
+    ],
+    "luau_to_asi": [
+      "leonida_alive:cmd"
+    ]
+  }
+}

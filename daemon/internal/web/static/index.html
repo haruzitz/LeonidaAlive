@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Leonida Alive — Dashboard de Mundo Vivo</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="pulse-dot" id="ipcDot"></span>
+      <div>
+        <h1>LEONIDA ALIVE</h1>
+        <small id="ipcStatus">Daemon ativo • Aguardando jogo (GTA VI 1.0.2.1)</small>
+      </div>
+    </div>
+    <div class="ptt-pill" id="pttPill">
+      <span class="pill-phase" id="pillPhase">PRONTO</span>
+      <div class="vu-wrap"><div class="vu-fill" id="vuFill"></div></div>
+      <span class="pill-meta" id="pillMeta">Segure Numpad 0 para falar</span>
+    </div>
+    <div class="quick-chat">
+      <input type="text" id="quickChatInput" placeholder="Testar fala com NPC alvo..." />
+      <button id="quickChatBtn" class="btn-primary">Enviar</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="settings">1. Configurações & Saúde das APIs</button>
+    <button class="tab" data-tab="voices">2. Vozes Neurais & Clones</button>
+    <button class="tab" data-tab="citizens">3. Cidadãos & Memórias</button>
+    <button class="tab" data-tab="world">4. Mundo Vivo & Roleplay</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: CONFIG & API HEALTH -->
+    <section id="tab-settings" class="tab-panel active">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Adicionar Chave de API (Pool Multi-Chaves)</h2>
+          <div class="form-row">
+            <label>Provedor</label>
+            <select id="keyProvider"></select>
+          </div>
+          <div class="form-row">
+            <label>Rótulo (ex.: Gemini Principal, Groq Reserva 2)</label>
+            <input type="text" id="keyLabel" placeholder="Minha Chave 1" />
+          </div>
+          <div class="form-row">
+            <label>API Key (cifrada com Windows DPAPI)</label>
+            <input type="password" id="keySecret" placeholder="Cole sua API key aqui..." />
+          </div>
+          <button id="addKeyBtn" class="btn-primary">Adicionar ao Pool</button>
+        </div>
+
+        <div class="card">
+          <h2>Configurações Gerais (Live)</h2>
+          <div class="form-row">
+            <label>Densidade de Vida da Cidade: <strong id="densityVal">45%</strong></label>
+            <input type="range" id="densitySlider" min="0" max="100" value="45" />
+          </div>
+          <div class="form-row">
+            <label>Microfone (WASAPI / WinMM)</label>
+            <div class="inline-row">
+              <select id="micSelect"></select>
+              <button id="testMicBtn" class="btn-secondary">Testar Mic (2s)</button>
+            </div>
+          </div>
+          <div class="form-row inline-2">
+            <div>
+              <label>Idioma</label>
+              <select id="langSelect">
+                <option value="pt-BR">Português (PT-BR)</option>
+                <option value="en-US">English (EN-US)</option>
+              </select>
+            </div>
+            <div>
+              <label>Volume 3D (<span id="volVal">100%</span>)</label>
+              <input type="range" id="volSlider" min="0" max="200" value="100" />
+            </div>
+          </div>
+          <div class="keybinds-box">
+            <strong>Teclas Padrão (fora de F1–F12):</strong>
+            <span>PTT: <code>Numpad 0</code></span>
+            <span>HUD: <code>Numpad *</code></span>
+            <span>Texto: <code>Numpad -</code></span>
+            <span>Cancelar: <code>Numpad 7</code></span>
+          </div>
+          <button id="saveCfgBtn" class="btn-primary">Salvar Configurações</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Saúde das Chaves em Tempo Real</h2>
+        <div id="keysTable" class="table-wrap"></div>
+      </div>
+
+      <div class="card">
+        <h2>Roteamento Inteligente por Papel (Role Routing)</h2>
+        <div id="routingTable" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: VOICES -->
+    <section id="tab-voices" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Adicionar / Importar Voz Customizada</h2>
+          <p class="muted">Zero vozes SAPI do Windows. Suporte a Gemini TTS, ElevenLabs, Inworld, OpenAI, Chatterbox/F5-TTS/Qwen3-TTS (`.wav`), Kokoro, Piper e Edge Neural.</p>
+          <div class="form-row inline-2">
+            <div>
+              <label>Nome de Exibição</label>
+              <input type="text" id="vName" placeholder="Ex.: Carioca Grave (Clone)" />
+            </div>
+            <div>
+              <label>Motor TTS</label>
+              <select id="vProvider">
+                <option value="gemini">Gemini TTS</option>
+                <option value="edge_tts">Edge Neural TTS (PT-BR)</option>
+                <option value="chatterbox">Chatterbox TTS (Clone .wav)</option>
+                <option value="qwen3_tts">Qwen3-TTS (Clone .wav)</option>
+                <option value="f5_tts">F5-TTS (Clone .wav)</option>
+                <option value="kokoro">Kokoro-FastAPI</option>
+                <option value="orpheus_tts">Orpheus-TTS</option>
+                <option value="pocket_tts">PocketTTS (CPU)</option>
+                <option value="piper">Piper ONNX</option>
+                <option value="elevenlabs">ElevenLabs</option>
+                <option value="inworld">Inworld AI</option>
+                <option value="openai">OpenAI TTS</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row inline-2">
+            <div>
+              <label>ID da Voz no Provedor</label>
+              <input type="text" id="vProvID" placeholder="Puck / pt-BR-AntonioNeural / voice_id" />
+            </div>
+            <div>
+              <label>Gênero</label>
+              <select id="vGender">
+                <option value="male">Masculino</option>
+                <option value="female">Feminino</option>
+                <option value="any">Neutro</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>Direção de Estilo / Sotaque</label>
+            <input type="text" id="vStyle" placeholder="Fale em português do Brasil natural, ritmo firme..." />
+          </div>
+          <div class="form-row">
+            <label>Pasta/Arquivo .WAV para Clonagem (opcional)</label>
+            <input type="text" id="vCloneDir" placeholder="voices/custom/meu_clone" />
+          </div>
+          <button id="addVoiceBtn" class="btn-primary">Salvar Perfil de Voz</button>
+        </div>
+
+        <div class="card">
+          <h2>Player de Prévia de Voz</h2>
+          <div class="form-row">
+            <label>Frase de Teste</label>
+            <input type="text" id="previewText" value="E aí, tudo tranquilo por Vice Beach? Hoje o movimento tá forte." />
+          </div>
+          <audio id="voicePlayer" controls style="width:100%;margin-top:8px;"></audio>
+          <p id="voicePreviewStatus" class="muted"></p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Catálogo de Vozes</h2>
+        <div id="voicesList" class="cards-grid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CITIZENS & MEMORIES -->
+    <section id="tab-citizens" class="tab-panel">
+      <div class="grid-sidebar">
+        <div class="card">
+          <h2>Cidadãos Conhecidos</h2>
+          <div id="npcList" class="list-stack"></div>
+        </div>
+        <div class="card" id="npcInspector">
+          <h2>Inspetor de NPC</h2>
+          <p class="muted">Selecione um cidadão à esquerda para inspecionar bio, pensamento interno, relacionamentos, voz e memórias.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: LIVING WORLD & ROLEPLAY -->
+    <section id="tab-world" class="tab-panel">
+      <div class="card">
+        <h2>Simulador Rápido de Eventos (Teste ao Vivo)</h2>
+        <div class="inline-row">
+          <select id="simEvType">
+            <option value="shootout">Tiroteio</option>
+            <option value="chase">Perseguição Policial</option>
+            <option value="help">Ato Heroico / Ajuda</option>
+            <option value="party">Festa em Vice Beach</option>
+          </select>
+          <input type="text" id="simEvZone" value="Ocean Beach" placeholder="Bairro" />
+          <input type="text" id="simEvSummary" value="Troca de tiros intensa perto da orla envolvendo carro esportivo." style="flex:2" />
+          <button id="simEvBtn" class="btn-primary">Disparar Evento</button>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <h2>LeonidaGram (Rede Social)</h2>
+          <div id="socialFeed" class="list-stack"></div>
+        </div>
+        <div class="card">
+          <h2>Leonida News (Última Hora)</h2>
+          <div id="newsFeed" class="list-stack"></div>
+        </div>
+        <div class="card">
+          <h2>Mensagens & Contatos (SMS)</h2>
+          <div class="form-row">
+            <select id="smsNpcSelect"></select>
+          </div>
+          <div id="smsHistory" class="sms-box"></div>
+          <div class="inline-row" style="margin-top:8px;">
+            <input type="text" id="smsInput" placeholder="Enviar SMS (ex: vem comigo, ajuda)..." />
+            <button id="smsSendBtn" class="btn-primary">Enviar</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Grafo de Fofocas & Rumores</h2>
+        <svg id="gossipSvg" viewBox="0 0 960 280" class="gossip-svg"></svg>
+        <div id="gossipList" class="list-stack" style="margin-top:10px;"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

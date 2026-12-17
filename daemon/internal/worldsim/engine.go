@@ -1,0 +1,424 @@
+package worldsim
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/haruzitz/leonida-alive/daemon/internal/ai/llm"
+	"github.com/haruzitz/leonida-alive/daemon/internal/ai/pool"
+	"github.com/haruzitz/leonida-alive/daemon/internal/memory"
+	"github.com/haruzitz/leonida-alive/daemon/internal/pipeline"
+)
+
+// Engine runs organic living-world simulation: NPC↔NPC street chatter, gossip graph propagation,
+// LeonidaGram social feed, Leonida News bulletins, and persistent NPC SMS/ally actions.
+type Engine struct {
+	store     *memory.Store
+	pool      *pool.Pool
+	llmRouter *llm.Router
+	orch      *pipeline.Orchestrator
+
+	mu         sync.Mutex
+	onPhone    func(kind string, payload any)
+	onWorldSim func(summary map[string]any)
+	onAction   func(npcHandle uint32, npcID, action, mood string)
+}
+
+func NewEngine(store *memory.Store, p *pool.Pool, llmR *llm.Router, orch *pipeline.Orchestrator) *Engine {
+	return &Engine{
+		store:     store,
+		pool:      p,
+		llmRouter: llmR,
+		orch:      orch,
+	}
+}
+
+func (e *Engine) SetCallbacks(
+	onPhone func(kind string, payload any),
+	onWorldSim func(summary map[string]any),
+	onAction func(npcHandle uint32, npcID, action, mood string),
+) {
+	e.mu.Lock()
+	e.onPhone = onPhone
+	e.onWorldSim = onWorldSim
+	e.onAction = onAction
+	e.mu.Unlock()
+}
+
+func (e *Engine) Run(ctx context.Context) {
+	ticker := time.NewTicker(12 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			e.Step(ctx)
+		}
+	}
+}
+
+// Step performs one simulation tick gated by the City Life Density Token Bucket.
+func (e *Engine) Step(ctx context.Context) {
+	if !e.pool.AllowAmbientCall() {
+		return
+	}
+	choice := rand.Intn(100)
+	switch {
+	case choice < 40:
+		e.runAmbientChatter(ctx)
+	case choice < 75:
+		e.propagateExistingGossip()
+	default:
+		e.generateAmbientSocialPost(ctx)
+	}
+	e.broadcastSnapshot()
+}
+
+// ProcessWorldEvent ingests an in-game event (shootout, chase, crime, help, party) from the ASI,
+// creates witness memories, starts a gossip graph, and publishes LeonidaGram / Leonida News reactions.
+func (e *Engine) ProcessWorldEvent(ctx context.Context, ev memory.WorldEvent) (map[string]any, error) {
+	if ev.Zone == "" {
+		ev.Zone = "Vice City"
+	}
+	id, err := e.store.AddWorldEvent(ev)
+	if err != nil {
+		return nil, err
+	}
+	ev.ID = id
+
+	npcs, _ := e.store.ListNPCs(12)
+	var origin memory.NPC
+	if len(npcs) > 0 {
+		origin = npcs[0]
+	} else {
+		origin, _ = e.store.UpsertNPC(memory.NPC{
+			ID:            "npc_testemunha_1",
+			SignatureHash: "witness_default",
+			Name:          "Testemunha Local",
+			Occupation:    "Morador",
+			LastZone:      ev.Zone,
+		})
+	}
+
+	_, _ = e.store.AddMemory(origin.ID, "event", fmt.Sprintf("ev_%d", id),
+		fmt.Sprintf("Presenciou %s em %s: %s", ev.EventType, ev.Zone, ev.Summary), min(10, ev.Severity+4), -0.4, "direct")
+
+	// Start gossip chain
+	gossip, _ := e.store.CreateGossipEvent(memory.GossipEvent{
+		LinkedEventID: id,
+		OriginNPCID:   origin.ID,
+		OriginNPCName: origin.Name,
+		Topic:         ev.EventType,
+		Summary:       ev.Summary,
+		Severity:      ev.Severity,
+	})
+	if len(npcs) >= 2 {
+		_, _ = e.store.AddGossipEdge(memory.GossipEdge{
+			GossipID:      gossip.ID,
+			SourceNPCID:   origin.ID,
+			SourceNPCName: origin.Name,
+			TargetNPCID:   npcs[1].ID,
+			TargetNPCName: npcs[1].Name,
+			HopCount:      1,
+			DistortedText: fmt.Sprintf("Ouviu dizer de %s que rolou %s pesado em %s!", origin.Name, ev.EventType, ev.Zone),
+			Believability: 0.90,
+		})
+		_, _ = e.store.AddMemory(npcs[1].ID, "event", fmt.Sprintf("ev_%d", id),
+			fmt.Sprintf("Fofoca de %s: %s em %s", origin.Name, ev.Summary, ev.Zone), 6, -0.2, "gossip")
+	}
+
+	// Reactive LeonidaGram post
+	postBody := e.draftSocialText(ctx, origin, ev)
+	post, _ := e.store.CreateSocialPost(memory.SocialPost{
+		AuthorNPCID:   origin.ID,
+		AuthorName:    origin.Name,
+		Handle:        makeHandle(origin.Name),
+		Body:          postBody,
+		Zone:          ev.Zone,
+		HashtagsJSON:  fmt.Sprintf(`["#Leonida","#%s","#%s"]`, strings.ReplaceAll(ev.Zone, " ", ""), ev.EventType),
+		Likes:         rand.Intn(45) + ev.Severity*12,
+		LinkedEventID: id,
+	})
+	e.emitPhone("social_post", post)
+
+	// Breaking News on severity >= 3
+	var article memory.NewsArticle
+	if ev.Severity >= 3 {
+		headline, lead, body := e.draftNewsArticle(ctx, ev)
+		article, _ = e.store.CreateNewsArticle(memory.NewsArticle{
+			Headline:      headline,
+			Lead:          lead,
+			Body:          body,
+			Severity:      ev.Severity,
+			Zone:          ev.Zone,
+			LinkedEventID: id,
+			IsBreaking:    true,
+		})
+		e.emitPhone("breaking_news", article)
+	}
+
+	e.broadcastSnapshot()
+	return map[string]any{
+		"event":   ev,
+		"gossip":  gossip,
+		"post":    post,
+		"article": article,
+	}, nil
+}
+
+// HandlePlayerSMS handles a text message from the player in the phone / Dashboard and generates an in-character NPC reply + optional ally command.
+func (e *Engine) HandlePlayerSMS(ctx context.Context, npcID, body string) (memory.PhoneMessage, memory.PhoneMessage, error) {
+	npc, err := e.store.GetNPC(npcID)
+	if err != nil {
+		return memory.PhoneMessage{}, memory.PhoneMessage{}, err
+	}
+	playerMsg, err := e.store.AddPhoneMessage(npc.ID, npc.Name, "player", body)
+	if err != nil {
+		return memory.PhoneMessage{}, memory.PhoneMessage{}, err
+	}
+
+	// Check for ally intent directly or via LLM
+	lower := strings.ToLower(body)
+	action := "nenhuma"
+	switch {
+	case strings.Contains(lower, "segue") || strings.Contains(lower, "vem comigo") || strings.Contains(lower, "encontro"):
+		action = "follow"
+	case strings.Contains(lower, "entra no carro") || strings.Contains(lower, "carona"):
+		action = "enter_vehicle"
+	case strings.Contains(lower, "ajuda") || strings.Contains(lower, "ataca") || strings.Contains(lower, "protege"):
+		action = "attack"
+	case strings.Contains(lower, "dispensa") || strings.Contains(lower, "pode ir"):
+		action = "cancel"
+	}
+
+	replyText := ""
+	res, llmErr := e.llmRouter.CompleteRole(ctx, "fast_router", []llm.Message{
+		{Role: "system", Content: fmt.Sprintf("Você é %s (%s) respondendo um SMS no celular em Leonida (PT-BR informal, máx 2 frases curtas). Relação: %s.", npc.Name, npc.Occupation, npc.StatusLabel)},
+		{Role: "user", Content: body},
+	}, 0.8, 90)
+	if llmErr == nil && strings.TrimSpace(res.Text) != "" {
+		replyText, _ = pipeline.ExtractTags(res.Text)
+	}
+	if replyText == "" {
+		if action != "nenhuma" {
+			replyText = "Fechado! Tô indo aí agora, fica de olho."
+		} else {
+			replyText = fmt.Sprintf("Tô por %s agora. Qualquer coisa me chama!", npc.LastZone)
+		}
+	}
+
+	npcMsg, err := e.store.AddPhoneMessage(npc.ID, npc.Name, "npc", replyText)
+	if err == nil {
+		e.emitPhone("sms", npcMsg)
+	}
+	if action != "nenhuma" {
+		e.mu.Lock()
+		cb := e.onAction
+		e.mu.Unlock()
+		if cb != nil {
+			cb(0, npc.ID, action, npc.CurrentMood)
+		}
+	}
+	_, _ = e.store.AddMemory(npc.ID, "player", "player", fmt.Sprintf("Trocou SMS: jogador pediu '%s' e respondi '%s'.", body, replyText), 5, 0.3, "direct")
+	_ = e.store.AdjustRelationship(npc.ID, 1.5, 1.0, 0, 0, 2.0)
+	return playerMsg, npcMsg, err
+}
+
+func (e *Engine) runAmbientChatter(ctx context.Context) {
+	npcs, err := e.store.ListNPCs(8)
+	if err != nil || len(npcs) < 2 {
+		return
+	}
+	a := npcs[0]
+	b := npcs[1]
+	snap := e.orch.LatestWorld()
+	zone := snap.PlayerZone
+	if zone == "" {
+		zone = a.LastZone
+	}
+	prompt := fmt.Sprintf("Gere um micro-diálogo de 2 falas curtas em PT-BR entre %s (%s) e %s (%s) na rua em %s (clima %s). Retorne JSON: {\"fala_a\":\"...\",\"fala_b\":\"...\"}.",
+		a.Name, a.Occupation, b.Name, b.Occupation, zone, snap.Weather)
+
+	res, err := e.llmRouter.CompleteRole(ctx, "ambient_chatter", []llm.Message{
+		{Role: "system", Content: "Responda apenas JSON válido e curto em português brasileiro."},
+		{Role: "user", Content: prompt},
+	}, 0.85, 140)
+	if err != nil {
+		return
+	}
+	var parsed struct {
+		FalaA string `json:"fala_a"`
+		FalaB string `json:"fala_b"`
+	}
+	clean := strings.TrimSpace(res.Text)
+	clean = strings.TrimPrefix(clean, "```json")
+	clean = strings.TrimSuffix(clean, "```")
+	if json.Unmarshal([]byte(strings.TrimSpace(clean)), &parsed) == nil && parsed.FalaA != "" {
+		_ = e.store.UpdateNPCState(a.ID, "neutro", parsed.FalaA, zone)
+		_ = e.store.UpdateNPCState(b.ID, "neutro", parsed.FalaB, zone)
+	}
+}
+
+func (e *Engine) propagateExistingGossip() {
+	graphs, err := e.store.ListGossipGraph(5)
+	if err != nil || len(graphs) == 0 {
+		return
+	}
+	npcs, err := e.store.ListNPCs(12)
+	if err != nil || len(npcs) < 2 {
+		return
+	}
+	g := graphs[0]
+	if len(g.Edges) >= 6 {
+		return
+	}
+	// Pick last reached node and propagate to a fresh NPC
+	srcID := g.OriginNPCID
+	srcName := g.OriginNPCName
+	hop := 1
+	if len(g.Edges) > 0 {
+		last := g.Edges[len(g.Edges)-1]
+		srcID = last.TargetNPCID
+		srcName = last.TargetNPCName
+		hop = last.HopCount + 1
+	}
+	for _, cand := range npcs {
+		if cand.ID == srcID || cand.ID == g.OriginNPCID {
+			continue
+		}
+		already := false
+		for _, ed := range g.Edges {
+			if ed.TargetNPCID == cand.ID {
+				already = true
+				break
+			}
+		}
+		if already {
+			continue
+		}
+		distorted := fmt.Sprintf("[Repassado por %s] Dizem que em %s: %s", srcName, cand.LastZone, g.Summary)
+		bel := max(0.35, 0.92-float64(hop)*0.12)
+		_, _ = e.store.AddGossipEdge(memory.GossipEdge{
+			GossipID:      g.ID,
+			SourceNPCID:   srcID,
+			SourceNPCName: srcName,
+			TargetNPCID:   cand.ID,
+			TargetNPCName: cand.Name,
+			HopCount:      hop,
+			DistortedText: distorted,
+			Believability: bel,
+		})
+		_, _ = e.store.AddMemory(cand.ID, "event", fmt.Sprintf("gossip_%d", g.ID), distorted, 4, -0.1, "gossip")
+		break
+	}
+}
+
+func (e *Engine) generateAmbientSocialPost(ctx context.Context) {
+	npcs, err := e.store.ListNPCs(6)
+	if err != nil || len(npcs) == 0 {
+		return
+	}
+	author := npcs[rand.Intn(len(npcs))]
+	snap := e.orch.LatestWorld()
+	zone := snap.PlayerZone
+	if zone == "" {
+		zone = author.LastZone
+	}
+	res, err := e.llmRouter.CompleteRole(ctx, "world_social_news", []llm.Message{
+		{Role: "system", Content: "Escreva 1 post curto de rede social (máx 180 caracteres) em PT-BR como morador de Leonida/Vice City, com 1 ou 2 hashtags."},
+		{Role: "user", Content: fmt.Sprintf("Autor: %s (%s), Bairro: %s, Clima: %s", author.Name, author.Occupation, zone, snap.Weather)},
+	}, 0.9, 90)
+	if err != nil || strings.TrimSpace(res.Text) == "" {
+		return
+	}
+	post, _ := e.store.CreateSocialPost(memory.SocialPost{
+		AuthorNPCID: author.ID,
+		AuthorName:  author.Name,
+		Handle:      makeHandle(author.Name),
+		Body:        strings.TrimSpace(res.Text),
+		Zone:        zone,
+		Likes:       rand.Intn(28) + 1,
+	})
+	e.emitPhone("social_post", post)
+}
+
+func (e *Engine) draftSocialText(ctx context.Context, author memory.NPC, ev memory.WorldEvent) string {
+	res, err := e.llmRouter.CompleteRole(ctx, "world_social_news", []llm.Message{
+		{Role: "system", Content: "Escreva um post urgente e realista de rede social em PT-BR (máx 180 chars) reagindo ao evento."},
+		{Role: "user", Content: fmt.Sprintf("Autor %s viu '%s' (%s) em %s", author.Name, ev.Summary, ev.EventType, ev.Zone)},
+	}, 0.85, 80)
+	if err == nil && strings.TrimSpace(res.Text) != "" {
+		return strings.TrimSpace(res.Text)
+	}
+	return fmt.Sprintf("Gente, tá rolando um caos (%s) agora aqui em %s! %s #Leonida #ViceCity", ev.EventType, ev.Zone, ev.Summary)
+}
+
+func (e *Engine) draftNewsArticle(ctx context.Context, ev memory.WorldEvent) (string, string, string) {
+	res, err := e.llmRouter.CompleteRole(ctx, "world_social_news", []llm.Message{
+		{Role: "system", Content: "Você é âncora do Leonida News. Crie JSON {\"headline\":\"...\",\"lead\":\"...\",\"body\":\"...\"} em PT-BR jornalístico."},
+		{Role: "user", Content: fmt.Sprintf("Evento severidade %d em %s (%s): %s", ev.Severity, ev.Zone, ev.EventType, ev.Summary)},
+	}, 0.6, 220)
+	if err == nil {
+		clean := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(res.Text), "```json"), "```"))
+		var parsed struct {
+			Headline string `json:"headline"`
+			Lead     string `json:"lead"`
+			Body     string `json:"body"`
+		}
+		if json.Unmarshal([]byte(clean), &parsed) == nil && parsed.Headline != "" {
+			return parsed.Headline, parsed.Lead, parsed.Body
+		}
+	}
+	return fmt.Sprintf("URGENTE em %s: %s mobiliza autoridades", ev.Zone, strings.ToUpper(ev.EventType)),
+		ev.Summary,
+		fmt.Sprintf("Moradores relataram grande movimentação na região de %s após ocorrência classificada com severidade %d. O Leonida News segue acompanhando.", ev.Zone, ev.Severity)
+}
+
+func (e *Engine) emitPhone(kind string, payload any) {
+	e.mu.Lock()
+	cb := e.onPhone
+	e.mu.Unlock()
+	if cb != nil {
+		cb(kind, payload)
+	}
+}
+
+func (e *Engine) broadcastSnapshot() {
+	e.mu.Lock()
+	cb := e.onWorldSim
+	e.mu.Unlock()
+	if cb == nil {
+		return
+	}
+	npcs, _ := e.store.ListNPCs(16)
+	posts, _ := e.store.ListSocialPosts(10)
+	news, _ := e.store.ListNewsArticles(10)
+	gossip, _ := e.store.ListGossipGraph(8)
+	cb(map[string]any{
+		"npcs":   npcs,
+		"posts":  posts,
+		"news":   news,
+		"gossip": gossip,
+	})
+}
+
+func makeHandle(name string) string {
+	parts := strings.Fields(strings.ToLower(name))
+	if len(parts) == 0 {
+		return "@cidadao_leonida"
+	}
+	var clean []string
+	for _, p := range parts {
+		p = strings.Trim(p, `"'`)
+		if p != "" {
+			clean = append(clean, p)
+		}
+	}
+	return "@" + strings.Join(clean, "_")
+}

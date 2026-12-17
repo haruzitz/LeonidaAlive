@@ -1,0 +1,50 @@
+{
+  "meta": {
+    "code": "pt-BR",
+    "name": "Português (Brasil)"
+  },
+  "hud": {
+    "title": "Leonida Alive",
+    "ptt_recording": "Gravando...",
+    "ptt_transcribing": "Transcrevendo...",
+    "ptt_thinking": "NPC pensando...",
+    "ptt_speaking": "Falando...",
+    "ptt_error": "Erro na IA (fallback ativo)",
+    "ptt_idle": "Pronto (Segure Numpad 0 para falar)",
+    "target_none": "Nenhum NPC próximo",
+    "target_prefix": "Alvo",
+    "latency_ms": "ms",
+    "mood_prefix": "Humor",
+    "tabs": {
+      "settings": "Configurações & Saúde das APIs",
+      "voices": "Vozes",
+      "citizens": "Cidadãos & Memórias",
+      "world": "Mundo Vivo & Roleplay"
+    }
+  },
+  "phone": {
+    "app_social_name": "LeonidaGram",
+    "app_news_name": "Leonida News",
+    "app_contacts_name": "Contatos IA",
+    "breaking_news_prefix": "URGENTE • Leonida News",
+    "new_message_prefix": "Nova mensagem de",
+    "like_action": "Curtir",
+    "comment_action": "Comentar",
+    "meetup_action": "Marcar Encontro",
+    "call_ally_action": "Chamar Aliado",
+    "follow_action": "Seguir",
+    "dismiss_action": "Dispensar"
+  },
+  "errors": {
+    "daemon_offline": "Daemon offline (iniciando ou reconectando...)",
+    "no_mic": "Nenhum microfone detectado",
+    "no_keys": "Nenhuma chave de API configurada — configure na aba APIs",
+    "rate_limited": "Limite atingido (429) — alternando chave automaticamente",
+    "payload_too_large": "Prompt grande (413) — compactando contexto",
+    "empty_response": "Modelo retornou vazio — alternando provedor",
+    "all_providers_failed": "Todos os provedores falharam — resposta local de emergência"
+  },
+  "prompts": {
+    "system_base_ptbr": "Você é um morador vivo de Leonida/Vice City no universo de GTA VI. Responda SEMPRE em português brasileiro natural, falado, curto (1 a 3 frases diretas, sem asteriscos ou narração). Nunca diga que é uma IA. Use o formato opcional no início apenas se mudar de estado: [HUMOR:neutro|alegre|irritado|assustado|desconfiado|apaixonado] [ACAO:nenhuma|seguir|entrar_carro|atacar|fugir|acenar]."
+  }
+}

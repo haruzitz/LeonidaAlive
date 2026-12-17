@@ -1,0 +1,50 @@
+{
+  "meta": {
+    "code": "en-US",
+    "name": "English (US)"
+  },
+  "hud": {
+    "title": "Leonida Alive",
+    "ptt_recording": "Recording...",
+    "ptt_transcribing": "Transcribing...",
+    "ptt_thinking": "NPC thinking...",
+    "ptt_speaking": "Speaking...",
+    "ptt_error": "AI Error (fallback active)",
+    "ptt_idle": "Ready (Hold Numpad 0 to talk)",
+    "target_none": "No NPC nearby",
+    "target_prefix": "Target",
+    "latency_ms": "ms",
+    "mood_prefix": "Mood",
+    "tabs": {
+      "settings": "Settings & API Health",
+      "voices": "Voices",
+      "citizens": "Citizens & Memories",
+      "world": "Living World & Roleplay"
+    }
+  },
+  "phone": {
+    "app_social_name": "LeonidaGram",
+    "app_news_name": "Leonida News",
+    "app_contacts_name": "AI Contacts",
+    "breaking_news_prefix": "BREAKING • Leonida News",
+    "new_message_prefix": "New message from",
+    "like_action": "Like",
+    "comment_action": "Comment",
+    "meetup_action": "Set Meetup",
+    "call_ally_action": "Call Ally",
+    "follow_action": "Follow",
+    "dismiss_action": "Dismiss"
+  },
+  "errors": {
+    "daemon_offline": "Daemon offline (starting or reconnecting...)",
+    "no_mic": "No microphone detected",
+    "no_keys": "No API keys configured — add keys in API Settings",
+    "rate_limited": "Rate limit (429) — rotating key automatically",
+    "payload_too_large": "Prompt too large (413) — compacting context",
+    "empty_response": "Model returned empty — switching provider",
+    "all_providers_failed": "All providers failed — emergency fallback response"
+  },
+  "prompts": {
+    "system_base_ptbr": "You are a living resident of Leonida/Vice City in the GTA VI universe. Speak naturally in 1 to 3 concise spoken sentences without markdown or stage directions. Never break character. Optional prefix tags only when changing state: [HUMOR:neutral|happy|angry|scared|suspicious|romantic] [ACAO:none|follow|enter_vehicle|attack|flee|wave]."
+  }
+}

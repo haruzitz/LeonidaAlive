@@ -1,0 +1,115 @@
+--!strict
+-- Shared reactive state synchronized with LeonidaAlive.asi via VISE Event Bus.
+-- Preserves live feed/news/NPC state across hot-reloads via vise.hot.
+
+export type SharedState = {
+    lang: string,
+    density: number,
+    hud_open: boolean,
+    active_tab: number,
+    hud_phase: string,
+    target_name: string,
+    subtitle: string,
+    keys: { any },
+    npcs: { any },
+    posts: { any },
+    news: { any },
+    gossip: { any },
+    messages: { any },
+}
+
+local M = {}
+
+local restored = vise.hot.take()
+local state: SharedState = if type(restored) == "table"
+    then restored :: SharedState
+    else {
+        lang = "pt-BR",
+        density = 45,
+        hud_open = false,
+        active_tab = 1,
+        hud_phase = "idle",
+        target_name = "",
+        subtitle = "",
+        keys = {},
+        npcs = {},
+        posts = {},
+        news = {},
+        gossip = {},
+        messages = {},
+    }
+
+vise.hot.keep(function()
+    return state
+end)
+
+function M.get(): SharedState
+    return state
+end
+
+function M.send_cmd(cmd: string, payload: { [string]: any }?)
+    local msg: { [string]: any } = if type(payload) == "table" then table.clone(payload) else {}
+    msg.cmd = cmd
+    vise.events.emit("leonida_alive:cmd", msg)
+end
+
+local tokens: { number } = {}
+
+function M.bind_events(on_phone_sync: ((kind: string, payload: any) -> ())?)
+    if #tokens > 0 then
+        return
+    end
+    table.insert(tokens, vise.events.on("leonida_alive:config", function(p: any)
+        if type(p) ~= "table" then return end
+        if type(p.language) == "string" then state.lang = p.language end
+        if type(p.city_life_density) == "number" then state.density = p.city_life_density end
+    end))
+    table.insert(tokens, vise.events.on("leonida_alive:hud_state", function(p: any)
+        if type(p) ~= "table" then return end
+        if type(p.phase) == "string" then state.hud_phase = p.phase end
+        if type(p.target_name) == "string" then state.target_name = p.target_name end
+        if type(p.subtitle) == "string" then state.subtitle = p.subtitle end
+    end))
+    table.insert(tokens, vise.events.on("leonida_alive:key_health", function(p: any)
+        if type(p) == "table" and type(p.keys) == "table" then
+            state.keys = p.keys
+        end
+    end))
+    table.insert(tokens, vise.events.on("leonida_alive:world_sim", function(p: any)
+        if type(p) ~= "table" then return end
+        if type(p.npcs) == "table" then state.npcs = p.npcs end
+        if type(p.posts) == "table" then state.posts = p.posts end
+        if type(p.news) == "table" then state.news = p.news end
+        if type(p.gossip) == "table" then state.gossip = p.gossip end
+    end))
+    table.insert(tokens, vise.events.on("leonida_alive:toggle_hud", function(_p: any)
+        state.hud_open = not state.hud_open
+    end))
+    table.insert(tokens, vise.events.on("leonida_alive:phone_sync", function(p: any)
+        if type(p) ~= "table" then return end
+        local kind = tostring(p.kind or "")
+        local data = p.payload
+        if kind == "social_post" and type(data) == "table" then
+            table.insert(state.posts, 1, data)
+            if #state.posts > 30 then table.remove(state.posts) end
+        elseif kind == "breaking_news" and type(data) == "table" then
+            table.insert(state.news, 1, data)
+            if #state.news > 20 then table.remove(state.news) end
+        elseif kind == "sms" and type(data) == "table" then
+            table.insert(state.messages, 1, data)
+            if #state.messages > 40 then table.remove(state.messages) end
+        end
+        if on_phone_sync then
+            on_phone_sync(kind, data)
+        end
+    end))
+end
+
+function M.unbind_events()
+    for _, tok in ipairs(tokens) do
+        vise.events.off(tok)
+    end
+    table.clear(tokens)
+end
+
+return M

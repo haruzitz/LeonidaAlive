@@ -1,0 +1,26 @@
+# Build & caches
+build/
+.cache/
+dist/
+*.exe
+*.dll
+*.asi
+*.pdb
+*.lib
+*.obj
+*.o
+
+# Runtime data & secrets
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.wav
+*.opus
+*.mp3
+*.env
+secrets/
+
+# IDE
+.vscode/
+.idea/

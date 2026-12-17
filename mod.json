@@ -1,0 +1,23 @@
+{
+  "schema": "haru.mod.v1",
+  "id": "leonida-alive",
+  "name": "Leonida Alive — Mundo Vivo & NPCs com IA",
+  "version": "1.0.0",
+  "author": "haruzitz",
+  "target_build": "1.0.2.1",
+  "description": "Mod completo de Mundo Vivo e NPCs com IA para GTA VI (1.0.2.1 / VISE 0.6+/0.7+ / ViceHook). Push-to-Talk com feedback visual em tempo real, áudio 3D espacial, lip-sync, pool multi-chaves com failover automático, vozes neurais/clonadas (zero Windows SAPI), memórias persistentes, fofocas, rede social e app nativo no celular.",
+  "homepage": "https://github.com/haruzitz/LeonidaAlive",
+  "license": "MIT",
+  "requires": ["vise"],
+  "payload_root": "bin",
+  "files": [
+    "plugins/LeonidaAlive.asi",
+    "plugins/LeonidaAlive/leonida-daemon.exe",
+    "plugins/LeonidaAlive/locales/pt-BR.json",
+    "plugins/LeonidaAlive/locales/en-US.json",
+    "scripts/leonida_alive_hud.luau",
+    "scripts/leonida_alive_phone.luau",
+    "scripts/lib/la_i18n.luau",
+    "scripts/lib/la_state.luau"
+  ]
+}
