@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+
+	"github.com/hajimehoshi/go-mp3"
 )
 
 // SynthRequest asks a TTS engine to synthesize text into 24kHz 16-bit mono PCM.
@@ -108,6 +110,40 @@ func WrapPCM24kMonoAsWAV(pcm []byte) []byte {
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(len(pcm)))
 	buf.Write(pcm)
 	return buf.Bytes()
+}
+
+// IsLikelyMP3 returns true if data starts with an ID3v2 tag or an MPEG audio frame sync word.
+func IsLikelyMP3(data []byte) bool {
+	if len(data) >= 3 && string(data[:3]) == "ID3" {
+		return true
+	}
+	return len(data) >= 2 && data[0] == 0xFF && (data[1]&0xE0) == 0xE0
+}
+
+// DecodeMP3ToPCM24kMono decodes an MP3 bitstream into 24kHz 16-bit mono signed PCM.
+func DecodeMP3ToPCM24kMono(mp3Data []byte) ([]byte, error) {
+	if len(mp3Data) == 0 {
+		return nil, errors.New("empty mp3 stream")
+	}
+	dec, err := mp3.NewDecoder(bytes.NewReader(mp3Data))
+	if err != nil {
+		return nil, err
+	}
+	pcmStereo, err := io.ReadAll(io.LimitReader(dec, 32*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	if len(pcmStereo) < 4 {
+		return nil, errors.New("mp3 decoded to empty PCM")
+	}
+	// Trim trailing partial stereo frame if any
+	pcmStereo = pcmStereo[:len(pcmStereo)-(len(pcmStereo)%4)]
+	mono := downmixToMono(pcmStereo, 2)
+	srcRate := dec.SampleRate()
+	if srcRate <= 0 || srcRate == 24000 {
+		return mono, nil
+	}
+	return resampleLinear16(mono, srcRate, 24000), nil
 }
 
 func downmixToMono(pcm []byte, channels int) []byte {

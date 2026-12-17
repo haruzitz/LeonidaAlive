@@ -81,7 +81,7 @@ try {
                 "release", "create", $Tag, $zip, $sums,
                 "--repo", "haruzitz/LeonidaAlive",
                 "--title", "Leonida Alive $Tag",
-                "--notes", "Leonida Alive $Tag para GTA VI 1.0.2.1 (VISE 0.6+/0.7+ & ViceHook): correcao do crash 0xC0000005 em natives, HUD transparente Win32 GDI+ com VU meter e preview de alvo (funciona com enable_overlay=false), menu escuro e teclado via ui_kit.luau, tabela real de 1.492 peds com selecao por cone de camera, Gemini 3.8 TTS anti-mudo, fix de reasoning na Groq, anti-spam worldsim (90-180s) e payload < 8 KB."
+                "--notes", "Leonida Alive $Tag para GTA VI 1.0.2.1 (VISE 0.7+ & ViceHook): watchdog anti-zumbi do daemon (--parent-pid + OP_SELF_SHUTDOWN), TTS infalivel (timeout 10s Gemini + fallback 6s Edge Neural 2026 com decode MP3 + unlock <=1s), NPC para/vira/olha nos olhos, HUD minimalista de barra unica com auto-ocultar e auto-fechar (10m/12s), menu fallback GDI+ + LeonidaAlive.log, trava Mouse2 (PromptHub) + modo grupo + continuidade NPC-NPC, visao multimodal da camera (384x216 JPEG), novas acoes e 1 app unificado no celular (< 8 KB)."
             ) -Label "gh release create"
         }
     }

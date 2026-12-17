@@ -42,6 +42,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force build, src\bin\plugins | Out-Null
           $asiSrc = @(
+            "native-asi/src/logger.cpp",
+            "native-asi/src/vision_capture.cpp",
             "native-asi/src/ipc_client.cpp",
             "native-asi/src/lipsync.cpp",
             "native-asi/src/spatial_audio.cpp",
@@ -55,6 +57,8 @@ jobs:
           Copy-Item -Force build/LeonidaAlive.dll src/bin/plugins/LeonidaAlive.asi
 
           $testSrc = @(
+            "native-asi/src/logger.cpp",
+            "native-asi/src/vision_capture.cpp",
             "native-asi/src/lipsync.cpp",
             "native-asi/src/spatial_audio.cpp",
             "native-asi/src/world_scanner.cpp",
@@ -62,7 +66,7 @@ jobs:
             "native-asi/src/hud_overlay.cpp",
             "native-asi/tests/test_native_core.cpp"
           )
-          zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -Inative-asi/include -Inative-asi/src -Inative-asi/third_party @testSrc -lwinmm -o build/test_native_core.exe
+          zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -Inative-asi/include -Inative-asi/src -Inative-asi/third_party @testSrc -lwinmm -lgdiplus -lgdi32 -luser32 -lole32 -o build/test_native_core.exe
           ./build/test_native_core.exe
 
       - name: Verify Luau < 256 KB & no xinput1_4.dll

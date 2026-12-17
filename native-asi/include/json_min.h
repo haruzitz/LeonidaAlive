@@ -74,4 +74,17 @@ inline double extract_number(const std::string& json, const std::string& key, do
     return v;
 }
 
+inline bool extract_bool(const std::string& json, const std::string& key, bool def = false) {
+    std::string needle = "\"" + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return def;
+    pos = json.find(':', pos + needle.size());
+    if (pos == std::string::npos) return def;
+    pos = json.find_first_not_of(" \t\r\n", pos + 1);
+    if (pos == std::string::npos) return def;
+    if (json.compare(pos, 4, "true") == 0) return true;
+    if (json.compare(pos, 5, "false") == 0) return false;
+    return def;
+}
+
 } // namespace leonida::json

@@ -43,6 +43,8 @@ $Inc2 = Join-Path $Root "native-asi\src"
 $Inc3 = Join-Path $Root "native-asi\third_party"
 
 $AsiSrc = @(
+    (Join-Path $Root "native-asi\src\logger.cpp"),
+    (Join-Path $Root "native-asi\src\vision_capture.cpp"),
     (Join-Path $Root "native-asi\src\ipc_client.cpp"),
     (Join-Path $Root "native-asi\src\lipsync.cpp"),
     (Join-Path $Root "native-asi\src\spatial_audio.cpp"),
@@ -57,6 +59,8 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item -Force (Join-Path $Root "build\LeonidaAlive.dll") (Join-Path $Root "src\bin\plugins\LeonidaAlive.asi")
 
 $TestSrc = @(
+    (Join-Path $Root "native-asi\src\logger.cpp"),
+    (Join-Path $Root "native-asi\src\vision_capture.cpp"),
     (Join-Path $Root "native-asi\src\lipsync.cpp"),
     (Join-Path $Root "native-asi\src\spatial_audio.cpp"),
     (Join-Path $Root "native-asi\src\world_scanner.cpp"),
@@ -64,7 +68,7 @@ $TestSrc = @(
     (Join-Path $Root "native-asi\src\hud_overlay.cpp"),
     (Join-Path $Root "native-asi\tests\test_native_core.cpp")
 )
-& $Zig c++ -target x86_64-windows-gnu -std=c++20 -O2 "-I$Inc1" "-I$Inc2" "-I$Inc3" @TestSrc -lwinmm -o (Join-Path $Root "build\test_native_core.exe")
+& $Zig c++ -target x86_64-windows-gnu -std=c++20 -O2 "-I$Inc1" "-I$Inc2" "-I$Inc3" @TestSrc -lwinmm -lgdiplus -lgdi32 -luser32 -lole32 -o (Join-Path $Root "build\test_native_core.exe")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $Root "build\test_native_core.exe")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -94,6 +98,9 @@ try {
         $resp = Invoke-WebRequest -Uri ("http://127.0.0.1:18787" + $ep) -UseBasicParsing -TimeoutSec 5
         if ($resp.StatusCode -ne 200) {
             throw ("Smoke test falhou em {0}: status {1}" -f $ep, $resp.StatusCode)
+        }
+        if ($ep -eq "/api/health" -and ($resp.Content -notmatch '"version"\s*:\s*"1\.3\.0"')) {
+            throw ("Smoke test /api/health nao reportou version 1.3.0: {0}" -f $resp.Content)
         }
         Write-Output ("  [HTTP 200] {0} ({1} bytes)" -f $ep, $resp.Content.Length)
     }

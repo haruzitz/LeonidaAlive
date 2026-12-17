@@ -42,6 +42,8 @@ struct ScannedNPC {
     float target_score = 1e9f;
     bool in_vehicle = false;
     bool is_aimed = false;
+    bool is_locked_on = false;
+    std::string activity;
 };
 
 struct WorldSample {
@@ -53,9 +55,16 @@ struct WorldSample {
     int wanted_level = 0;
     std::string game_time = "12:00";
     std::string weather = "Ensolarado";
-    std::string zone = "Vice Beach";
+    std::string zone = "Vice City";
+    std::string protagonist = "Protagonista";
+    std::string player_weapon = "Desarmado";
+    float player_speed = 0.0f;
     bool player_shooting = false;
     bool player_melee = false;
+    bool player_in_combat = false;
+    bool indoors = false;
+    bool ui_blocked = false;
+    bool phone_open = false;
     std::vector<ScannedNPC> nearby;
     int target_index = -1;
 };
@@ -63,11 +72,15 @@ struct WorldSample {
 // Pure helpers (unit-tested independently without game host)
 uint32_t joaat32(const char* s);
 PedModelLookup lookup_ped_model(uint64_t model_hash);
+std::string lookup_scenario_ptbr(uint32_t scenario_hash);
+std::string lookup_weapon_name(uint32_t weapon_hash);
+std::string identify_protagonist_name(uint64_t model_hash);
 std::string weather_from_joaat32(uint32_t hash, float rain_level = -1.0f);
 std::string resolve_leonida_zone(float x, float y);
 std::string build_stable_npc_signature(uint64_t model_hash, const std::string& gender, const EntityHandle16& handle);
 std::string deterministic_npc_name(const std::string& signature, const std::string& gender);
 int select_and_rank_targets(std::vector<ScannedNPC>& nearby, uint32_t sticky_short_id = 0);
+std::vector<int> collect_group_listener_indices(const std::vector<ScannedNPC>& nearby, float max_dist_m = 8.0f, float min_cone = -0.25f, int max_count = 4);
 
 class WorldScanner {
 public:
@@ -135,6 +148,27 @@ private:
     uint64_t fn_prev_weather_ = 0;
     uint64_t fn_next_weather_ = 0;
     uint64_t fn_rain_level_ = 0;
+    uint64_t fn_pause_flags_ = 0x720E1FEEB8C2F549ull;
+    uint64_t fn_game_timer_ = 0x582C0998B0981713ull;
+    uint64_t fn_loading_screen_ = 0x6F9A64F38E2B40A7ull;
+    uint64_t fn_cutscene_playing_ = 0x5729033625EDA6F2ull;
+    uint64_t fn_screen_faded_out_ = 0x20D007B80AB8D37Full;
+    uint64_t fn_screen_fading_out_ = 0x184772FFFD0C6410ull;
+    uint64_t fn_phone_active_ = 0x7030AF245D52AA90ull;
+    uint64_t fn_phone_task_ = 0x7D0DA88AD501AD08ull;
+    uint64_t fn_target_entity_ = 0x6637598F5199C222ull;
+    uint64_t fn_interact_target_ = 0x3CD0DB1EC11E0857ull;
+    uint64_t fn_prompt_target_ = 0x23E1FA79050558B9ull;
+    uint64_t fn_entity_speed_ = 0x5ACC207E04945AEFull;
+    uint64_t fn_interior_from_ent_ = 0xA89B909E4BE89767ull;
+    uint64_t fn_is_ped_armed_ = 0xF5C1568E3496F097ull;
+    uint64_t fn_selected_weapon_ = 0xA8FED2547BDA3A0Full;
+    uint64_t fn_is_ped_combat_ = 0x9959D871B7A60E03ull;
+    uint64_t fn_using_scenario_ = 0x7F07AEBCA854B5CFull;
+    uint64_t fn_scenario_type_ = 0xAA78625DD2FA8E44ull;
+
+    mutable uint32_t last_game_timer_ = 0;
+    mutable int timer_still_ticks_ = 0;
 
     mutable std::mutex cache_mu_;
     mutable std::vector<ScannedNPC> last_nearby_;

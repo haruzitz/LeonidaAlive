@@ -25,13 +25,18 @@ public:
 
 private:
     void io_loop();
-    void maybe_launch_daemon();
+    void maybe_launch_daemon(bool force_restart = false);
+    void kill_stale_daemons(unsigned long keep_pid = 0);
 
     std::string plugin_dir_;
     FrameHandler on_frame_;
     std::atomic<bool> running_{false};
     std::atomic<bool> connected_{false};
     std::atomic<bool> launched_daemon_{false};
+    std::atomic<bool> restart_requested_{false};
+    unsigned long child_pid_ = 0;
+    void* child_proc_ = nullptr;
+    int connect_failures_ = 0;
 
     std::mutex out_mu_;
     std::condition_variable out_cv_;

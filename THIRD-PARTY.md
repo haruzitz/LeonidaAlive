@@ -70,4 +70,4 @@ SOFTWARE.
 ## 3. VISE Host C ABI (`vise.h`) & `ui_kit.luau` / ViceHook SDK / Kerosene
 - **VISE SDK (`vise.h`) & `ui_kit.luau`:** VISE 0.7.1 Runtime & UI Kit (`vise.gameui`, `ui_kit` runtime module).
 - **ViceHook SDK:** `Copyright (c) 2026 Clancy` (MIT License) — GTA VI `1.0.2.1` native signature verification reference.
-- **Kerosene (`peds` archetype metadata reference):** `Copyright (c) 2026 ACDevkit` (MIT License).
+- **Kerosene (`peds` & `animations_data.inc` scenario metadata):** `Copyright (c) 2026 ACDevkit` (`https://github.com/ACDevkit/Kerosene`, MIT License) — scenarios (`native-asi/src/scenarios_table.inc` via Leonida Voices `anims.tsv`) and weapon labels (`native-asi/src/weapons_table.inc`).

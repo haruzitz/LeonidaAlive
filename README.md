@@ -1,13 +1,14 @@
-# Leonida Alive v1.2.0 — Mundo Vivo & NPCs com IA para GTA VI (`1.0.2.1`)
+# Leonida Alive v1.3.0 — Mundo Vivo & NPCs com IA para GTA VI (`1.0.2.1`)
 
 Mod completo de **Mundo Vivo, Roleplay Social e NPCs com IA** para **GTA VI build `1.0.2.1`** em PC (**VISE 0.6+/0.7+** e **ViceHook** — compatível com runners **VIctory, Bogdy, Clancy, Kelvaroq e VODKA**, além de **MenyooDX12 + ViceMon** com `enable_overlay = false`).
 
-## Novidades da `v1.2.0`
-- **Zero Crash `0xC0000005` em Natives:** auditoria completa contra `natives.1.0.2.1.json`, circuit-breaker nativo por hash, validação `ENTITY::DOES_ENTITY_EXIST`, proteção de protagonistas/peds de missão e remoção de `PLAY_PED_AMBIENT_SPEECH_NATIVE` instável.
-- **Pílula PTT & Legendas Win32 GDI+ Transparente (`enable_overlay = false`):** overlay glassmorphism escuro nativo no `LeonidaAlive.asi` com preview ao vivo do nome + gênero + profissão do NPC focado, barra de VU meter em tempo real ao segurar `Numpad 2`, estados (`Gravando...` → `Transcrevendo...` → `Pensando (ms)...` → `Falando...`) e legendas de 2–3 linhas sem crash DX12 `0x887A002B`.
-- **Menu Escuro & Teclado Rápido via `ui_kit.luau`:** substituído 100% do `vise.gameui.page` branco por menus laterais escuros do VISE 0.7.1 (`Numpad 3` para as 4 abas e `Numpad /` para Chat por Texto com teclado livre + ações rápidas).
-- **Gênero Real (1.492 Peds) & Seleção por Cone de Câmera:** tabela completa de hashes de peds do GTA VI `1.0.2.1` (`model_hash -> gênero real, idade, arquétipo`) + seleção priorizando mira e cone frontal da câmera (`cone_dot >= 0.55`).
-- **TTS Anti-Mudo + Groq Reasoning Fix + Anti-Spam `worldsim`:** bloqueia atribuição automática de servidores TTS locais offline (`kokoro`/`piper`), prioriza **Gemini 3.8 TTS** combinando voz masculina/feminina com o gênero real do NPC, envia `reasoning_effort` + orçamento >= 1024 tokens em modelos reasoning da Groq, limita eventos ambientais a 1 a cada `90–180s` e compacta `leonida_alive:world_sim` estritamente `< 8 KB`.
+## Novidades da `v1.3.0`
+- **Ciclo Anti-Zumbi do `leonida-daemon.exe`:** `--parent-pid` watchdog no Windows + `OP_SELF_SHUTDOWN` (`0x04`) com checagem de versão no handshake; o daemon nunca mais fica preso ao fechar o jogo ou atualizar o mod.
+- **Voz + TTS Infalíveis:** timeout rígido de `10s` no TTS primário (`Gemini 3.8 TTS` com header `x-goog-api-key`) + fallback automático de `6s` para **Edge Neural TTS 2026** (`wss://api.msedgeservices.com/...` com MP3 decodificado em Go puro para PCM 24kHz) — se ambos falharem, exibe legenda + toast e retorna o estado para `idle` em `< 1s` (nunca trava em `PENSANDO...`).
+- **NPC Para, Vira e Olha nos Olhos:** ao falar ou travar mira, o(s) NPC(s) pausam suavemente, viram e olham nos olhos do jogador com renovação contínua e liberação automática ao terminar ou se afastar `> 10m`.
+- **HUD Barra Única Minimalista + Auto-Ocultar:** removida a pílula superior duplicada; apenas uma faixa glassmorphism discreta no rodapé, oculta automaticamente no Menu de Pausa, loading, cutscene, celular ou fora de foco, e com auto-fechamento após `12s` de inatividade ou `> 10m` — mais menu/chat fallback nativo GDI+ e log completo em `plugins/LeonidaAlive.log`.
+- **Trava `Mouse2` (1-a-1) + Modo Grupo (`<= 8m`) + Continuidade NPC ↔ NPC:** suporte ao `PromptHub` no `Mouse2`, conversas em grupo onde outro NPC próximo participa na sequência, e continuidade direta ao entrar em conversas de rua.
+- **"Olhos, Cérebro e Boca" + Visão Multimodal:** telemetria completa (protagonista, arma, cenário/atividade, velocidade, interior, combate), frame leve `384×216` JPEG enviado sob demanda ao Gemini, novas ações (`ligar_policia`, `dancar`, `tirar_foto`, `maos_ao_alto`) e **1 App Unificado `"Leonida Alive"`** no celular (`< 8 KB` no Event Bus).
 
 ## Teclas Padrão v1.2.0 (Totalmente Remapeáveis na HUD / Dashboard)
 - `Numpad 2` *(segurar)* — Push-to-Talk (falar com o NPC na sua frente)

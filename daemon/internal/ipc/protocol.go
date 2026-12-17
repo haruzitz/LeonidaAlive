@@ -15,9 +15,11 @@ const (
 )
 
 const (
+	DaemonVersion   = "1.3.0"
 	OpHelloASI      uint8 = 0x01
 	OpHelloDaemon   uint8 = 0x02
 	OpHeartbeat     uint8 = 0x03
+	OpSelfShutdown  uint8 = 0x04
 	OpWorldSnapshot uint8 = 0x10
 	OpWorldEvent    uint8 = 0x11
 	OpPTTStart      uint8 = 0x12
@@ -26,6 +28,7 @@ const (
 	OpCancelSpeech  uint8 = 0x15
 	OpConfigPatch   uint8 = 0x16
 	OpUICommand     uint8 = 0x17
+	OpVisionFrame   uint8 = 0x18
 	OpHUDStatePush  uint8 = 0x20
 	OpSTTResult     uint8 = 0x21
 	OpNPCActionCmd  uint8 = 0x22

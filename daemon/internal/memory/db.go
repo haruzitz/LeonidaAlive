@@ -313,7 +313,7 @@ func seedDefaults(db *sql.DB) error {
 		{"orpheus_tts", "Orpheus-TTS API (Open-Source)", "tts", "http://127.0.0.1:5005/v1", "orpheus", 0, 0, 14},
 		{"pocket_tts", "PocketTTS (CPU Ultraleve)", "tts", "http://127.0.0.1:8895/v1", "pocket-tts", 0, 0, 15},
 		{"piper", "Piper TTS (Local ONNX)", "tts", "http://127.0.0.1:5000", "pt_BR-faber-medium", 0, 0, 16},
-		{"edge_tts", "Edge Neural TTS (PT-BR Sem Chave)", "tts", "wss://speech.platform.bing.com", "pt-BR-AntonioNeural", 0, 1, 99},
+		{"edge_tts", "Edge Neural TTS (PT-BR Sem Chave)", "tts", "wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1", "pt-BR-AntonioNeural", 0, 1, 99},
 		{"whisper_cpp", "whisper.cpp Server (STT Local)", "stt", "http://127.0.0.1:8178", "large-v3-turbo", 0, 0, 10},
 	}
 	for _, p := range providers {
@@ -371,6 +371,18 @@ func seedDefaults(db *sql.DB) error {
 			`INSERT OR REPLACE INTO settings(key,value) VALUES('migration_v120','1');`,
 		}
 		for _, q := range v120Queries {
+			_, _ = db.Exec(q)
+		}
+	}
+
+	// v1.3.0 migration: update Edge Neural TTS endpoint to api.msedgeservices.com (2026) and clear stale edge cooldowns
+	var migV130 string
+	if err := db.QueryRow(`SELECT value FROM settings WHERE key='migration_v130'`).Scan(&migV130); err != nil {
+		v130Queries := []string{
+			`UPDATE api_providers SET base_url='wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1', enabled=1 WHERE id='edge_tts';`,
+			`INSERT OR REPLACE INTO settings(key,value) VALUES('migration_v130','1');`,
+		}
+		for _, q := range v130Queries {
 			_, _ = db.Exec(q)
 		}
 	}

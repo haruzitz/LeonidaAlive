@@ -69,9 +69,18 @@ func (c *GeminiClient) StreamChat(ctx context.Context, baseURL, apiKey string, r
 		if m.Role == "assistant" {
 			role = "model"
 		}
+		parts := []map[string]any{{"text": m.Content}}
+		if m.ImageBase64JPEG != "" && role == "user" {
+			parts = append(parts, map[string]any{
+				"inlineData": map[string]string{
+					"mimeType": "image/jpeg",
+					"data":     m.ImageBase64JPEG,
+				},
+			})
+		}
 		contents = append(contents, map[string]any{
 			"role":  role,
-			"parts": []map[string]string{{"text": m.Content}},
+			"parts": parts,
 		})
 	}
 

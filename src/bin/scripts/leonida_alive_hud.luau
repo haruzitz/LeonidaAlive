@@ -11,10 +11,15 @@ State.bind_events(nil)
 local ui_ok, ui_mod = pcall(require, "ui_kit")
 local UI: any = if ui_ok and type(ui_mod) == "table" then ui_mod else nil
 
+local ph_ok, ph_mod = pcall(require, "prompt_hub")
+local PromptHub: any = if ph_ok and type(ph_mod) == "table" then ph_mod else nil
+
 local main_page: any = nil
 local chat_menu: any = nil
 local seen_hud_seq = State.get().hud_toggle_seq
 local seen_chat_seq = State.get().text_chat_seq
+local ack_timer = 0.0
+local prompt_focus_handle: any = nil
 
 local function gender_pt(g: string): string
     local low = string.lower(g)
@@ -73,6 +78,13 @@ local function build_settings_rows(): { any }
         State.send_cmd("toggle_ambient_voice", { enabled = on })
     end, {
         desc = "Ativa ou silencia vozes espaciais 3D entre moradores ao seu redor (canceladas na hora ao segurar Numpad 2).",
+    }))
+
+    table.insert(rows, UI.toggle("Visao Multimodal IA (Camera)", st.vision_enabled, function(on: boolean)
+        st.vision_enabled = on
+        State.send_cmd("toggle_vision", { enabled = on })
+    end, {
+        desc = "Captura 1 frame leve ao falar para o NPC ver roupas, carro e cena ao redor.",
     }))
 
     table.insert(rows, UI.slider("Densidade de Vida da Cidade", {
@@ -414,7 +426,7 @@ if UI ~= nil then
     local ok, err = pcall(function()
         UI.set_density("auto")
         main_page = UI.page({
-            title = I18N.t(State.get().lang, "title") .. " v1.2.0",
+            title = I18N.t(State.get().lang, "title") .. " v1.3.0",
             tabs = {
                 { name = "Config & IA", rows = build_settings_rows() },
                 { name = "Cidadaos & Vozes", rows = build_citizens_rows() },
@@ -434,10 +446,44 @@ if UI ~= nil then
         vise.log("[LeonidaAlive] Falha ao iniciar ui_kit: " .. tostring(err))
         main_page = nil
     end
+    if PromptHub ~= nil then
+        pcall(function()
+            prompt_focus_handle = PromptHub.register({
+                id = "la_focus_talk",
+                group = "ped_social",
+                priority = 40,
+                text = "Chat IA / Voz (Numpad 2)",
+                range = 9.0,
+                when = function()
+                    local st = State.get()
+                    return type(st.lock_target) == "table" and st.lock_target.active == true
+                end,
+                on_press = function()
+                    State.send_cmd("open_text_chat", nil)
+                end,
+            })
+        end)
+    end
 end
 
 vise.on_tick(function(dt: number)
     local st = State.get()
+
+    ack_timer -= dt
+    if ack_timer <= 0.0 then
+        ack_timer = 2.0
+        State.send_cmd("luau_ack", nil)
+    end
+
+    if PromptHub ~= nil then
+        if type(st.lock_target) == "table" and st.lock_target.active == true and prompt_focus_handle ~= nil then
+            local nm = tostring(st.lock_target.target_name or "NPC")
+            pcall(function()
+                prompt_focus_handle:set_text("Falar com " .. nm .. " (Numpad 2 / Chat)")
+            end)
+        end
+        pcall(PromptHub.tick, dt)
+    end
 
     if UI ~= nil then
         if st.hud_toggle_seq ~= seen_hud_seq then
@@ -480,10 +526,15 @@ vise.on_tick(function(dt: number)
 end)
 
 vise.on_unload(function(_reason)
+    if PromptHub ~= nil and prompt_focus_handle ~= nil then
+        pcall(function()
+            prompt_focus_handle:remove()
+        end)
+    end
     if UI ~= nil then
         pcall(UI.close_all)
     end
     State.unbind_events()
 end)
 
-vise.log("[LeonidaAlive v1.2.0] Menu escuro ui_kit carregado (PTT: Numpad 2 | Menu: Numpad 3 | Chat: Numpad / | Cancelar: Numpad *).")
+vise.log("[LeonidaAlive v1.3.0] Menu escuro ui_kit + PromptHub carregados (PTT: Numpad 2 | Menu: Numpad 3 | Chat: Numpad / | Cancelar: Numpad *).")

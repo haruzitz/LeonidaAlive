@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/haruzitz/leonida-alive/daemon/internal/ai/llm"
 	"github.com/haruzitz/leonida-alive/daemon/internal/ai/pool"
 	"github.com/haruzitz/leonida-alive/daemon/internal/ai/stt"
@@ -332,5 +333,161 @@ func TestV110ModelsAutoDiscoveryKeybindsAndP0Preemption(t *testing.T) {
 	orch.CancelActive()
 	if p2Ctx.Err() == nil {
 		t.Fatalf("expected P2 ambient context to be cancelled immediately on P0 preemption")
+	}
+}
+
+type failingHangLLM struct {
+	reply string
+}
+
+func (f *failingHangLLM) StreamChat(ctx context.Context, baseURL, apiKey string, req llm.StreamRequest) (llm.StreamResult, error) {
+	if req.OnToken != nil {
+		req.OnToken(f.reply)
+	}
+	return llm.StreamResult{Text: f.reply, ProviderID: "mock", Model: "mock-1"}, nil
+}
+
+func buildTestMP3Frames() []byte {
+	// Valid MPEG-1 Layer III 128kbps 44100Hz mono frame header: FF FB 90 C4 (417 bytes/frame)
+	var buf bytes.Buffer
+	for i := 0; i < 4; i++ {
+		frame := make([]byte, 417)
+		frame[0] = 0xFF
+		frame[1] = 0xFB
+		frame[2] = 0x90
+		frame[3] = 0xC4
+		buf.Write(frame)
+	}
+	return buf.Bytes()
+}
+
+func TestV130AuthVisionTTSTimeoutEdgeAndPayloads(t *testing.T) {
+	// 1. ParseWAVToPCM24kMono + DecodeMP3ToPCM24kMono both return valid 24kHz mono PCM > 0 bytes
+	rawPCM := make([]byte, 2400)
+	wav := tts.WrapPCM24kMonoAsWAV(rawPCM)
+	parsedWAV, err := tts.ParseWAVToPCM24kMono(wav)
+	if err != nil || len(parsedWAV) != len(rawPCM) {
+		t.Fatalf("ParseWAVToPCM24kMono failed: err=%v len=%d", err, len(parsedWAV))
+	}
+	mp3Bytes := buildTestMP3Frames()
+	decodedMP3, err := tts.DecodeMP3ToPCM24kMono(mp3Bytes)
+	if err != nil || len(decodedMP3) == 0 {
+		t.Fatalf("DecodeMP3ToPCM24kMono failed: err=%v len=%d", err, len(decodedMP3))
+	}
+
+	// 2. Gemini x-goog-api-key (no Bearer) + multimodal inlineData
+	var sawXGoog, sawBearer, sawInlineImage bool
+	gemMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.Header.Get("x-goog-api-key"), "AQ.") {
+			sawXGoog = true
+		}
+		if r.Header.Get("Authorization") != "" {
+			sawBearer = true
+		}
+		var reqBody map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		rawJSON, _ := json.Marshal(reqBody)
+		if strings.Contains(string(rawJSON), `"inlineData"`) && strings.Contains(string(rawJSON), `"image/jpeg"`) {
+			sawInlineImage = true
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"E aí, curtindo Vice City!\"}]}}]}\n\n"))
+	}))
+	defer gemMock.Close()
+
+	gc := llm.NewGeminiClient()
+	res, err := gc.StreamChat(context.Background(), gemMock.URL, "AQ.vision_key_123", llm.StreamRequest{
+		Model: "gemini-3.1-flash-lite",
+		Messages: []llm.Message{
+			{Role: "system", Content: "Curto PT-BR."},
+			{Role: "user", Content: "Como eu tô vestido?", ImageBase64JPEG: "/9j/4AAQSkZJRg=="},
+		},
+		Temperature: 0.7,
+		MaxTokens:   100,
+	})
+	if err != nil || !sawXGoog || sawBearer || !sawInlineImage || !strings.Contains(res.Text, "Vice City") {
+		t.Fatalf("Gemini AQ + vision check failed: err=%v xGoog=%v bearer=%v img=%v text=%q", err, sawXGoog, sawBearer, sawInlineImage, res.Text)
+	}
+
+	// 3. Compact Event Bus payloads < 8 KB
+	db, err := memory.OpenDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p, err := pool.NewPool(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memory.NewStore(db)
+	vm := tts.NewVoiceManager(store, p, t.TempDir())
+	llmR := llm.NewRouterWithClients(p, &failingHangLLM{reply: "[HUMOR:alegre] Opa, fala comigo meu chapa!"}, &failingHangLLM{reply: "Opa!"})
+	orch := pipeline.NewOrchestrator(config.DefaultConfig(), config.LoadLocales(""), store, p, llmR, stt.NewRouter(p), vm, audio.NewMicRecorder())
+	world := worldsim.NewEngine(store, p, llmR, orch)
+
+	worldBytes, _ := json.Marshal(world.BuildCompactSnapshot())
+	keyBytes, _ := json.Marshal(p.CompactSnapshot())
+	if len(worldBytes) >= 8192 || len(keyBytes) >= 8192 {
+		t.Fatalf("Event Bus payload exceeds 8KB: world=%d keys=%d", len(worldBytes), len(keyBytes))
+	}
+
+	// 4. Primary TTS hangs > primaryTimeout -> fails over automatically to Edge Neural mock WebSocket (MP3 -> PCM)
+	hangingTTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+		}
+	}))
+	defer hangingTTS.Close()
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	edgeMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _, _ = c.ReadMessage() // speech.config
+		_, _, _ = c.ReadMessage() // ssml
+		hdr := []byte("Path:audio\r\n")
+		pkt := make([]byte, 2+len(hdr)+len(mp3Bytes))
+		pkt[0] = byte(len(hdr) >> 8)
+		pkt[1] = byte(len(hdr) & 0xFF)
+		copy(pkt[2:], hdr)
+		copy(pkt[2+len(hdr):], mp3Bytes)
+		_ = c.WriteMessage(websocket.BinaryMessage, pkt)
+		_ = c.WriteMessage(websocket.TextMessage, []byte("X-RequestId:1\r\nPath:turn.end\r\n\r\n"))
+	}))
+	defer edgeMock.Close()
+
+	_ = p.UpdateProvider("gemini", hangingTTS.URL, "gemini-3.1-flash-lite", true)
+	_, _ = p.AddKey("gemini", "HangKey", "AIzaHangTestKey12345")
+	vm.SetTimeoutsForTest(120*time.Millisecond, 2*time.Second)
+	vm.SetEdgeBaseURLForTest("ws" + strings.TrimPrefix(edgeMock.URL, "http"))
+
+	sRes, err := vm.SynthesizeForVoice(context.Background(), memory.VoiceProfile{
+		ID: "gemini_puck", Provider: "gemini", ProviderVoiceID: "Puck", Gender: "male",
+	}, "Fala comigo!", "alegre")
+	if err != nil || sRes.ProviderID != "edge_tts" || len(sRes.PCM24kMono) == 0 {
+		t.Fatalf("expected Edge TTS failover PCM > 0, got err=%v prov=%s len=%d", err, sRes.ProviderID, len(sRes.PCM24kMono))
+	}
+
+	// 5. Total TTS failure never hangs in 'thinking': preserves Subtitle + ToastText & resets Phase to 'idle' <= 1s
+	edgeFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "blocked", http.StatusForbidden)
+	}))
+	defer edgeFail.Close()
+	vm.SetEdgeBaseURLForTest("ws" + strings.TrimPrefix(edgeFail.URL, "http"))
+	orch.SetTimeoutsForTest(2*time.Second, 80*time.Millisecond)
+	orch.UpdateWorld(pipeline.WorldSnapshot{
+		PlayerZone: "Ocean Beach",
+		TargetNPC:  &pipeline.WorldNPCInfo{Handle: 77, Signature: "ped_m_v130", Name: "Bruno Mendes", Gender: "male"},
+	})
+	orch.HandleTextChat("Tudo certo por aqui?", "ped_m_v130")
+	time.Sleep(250 * time.Millisecond)
+
+	hud := orch.CurrentHUD()
+	if hud.Phase != "idle" || hud.Subtitle == "" || hud.ToastText == "" {
+		t.Fatalf("expected HUD reset to idle <= 1s with subtitle+toast, got %+v", hud)
 	}
 }

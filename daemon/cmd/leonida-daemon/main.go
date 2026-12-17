@@ -37,6 +37,7 @@ func main() {
 	dataDirFlag := flag.String("data-dir", "", "Directory for SQLite database and custom voices")
 	localesDirFlag := flag.String("locales-dir", "", "Directory for i18n JSON files")
 	pipeNameFlag := flag.String("pipe", ipc.PipeName, "Windows Named Pipe path")
+	parentPIDFlag := flag.Int("parent-pid", 0, "Parent host process PID to watch for exit")
 	flag.Parse()
 
 	dataDir := *dataDirFlag
@@ -92,16 +93,42 @@ func main() {
 	var autoEventMu sync.Mutex
 	lastAutoEvent := make(map[string]time.Time)
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var watchOnce sync.Once
+	if *parentPIDFlag > 0 {
+		watchOnce.Do(func() {
+			watchParentProcess(*parentPIDFlag, stop)
+		})
+	}
+
 	onPipeFrame := func(f ipc.Frame) {
 		switch f.Opcode {
 		case ipc.OpHelloASI:
+			var hello struct {
+				ParentPID int    `json:"parent_pid"`
+				Version   string `json:"version"`
+			}
+			_ = json.Unmarshal(f.Payload, &hello)
+			if hello.ParentPID > 0 {
+				watchOnce.Do(func() {
+					watchParentProcess(hello.ParentPID, stop)
+				})
+			}
 			pipeSrv.SendJSON(ipc.OpHelloDaemon, f.CorrID, map[string]any{
-				"version":   "1.2.0",
+				"version":   ipc.DaemonVersion,
 				"http_port": cfg.HTTPPort,
 				"config":    orch.Config(),
 			})
-			pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, keyPool.Snapshot())
+			pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, keyPool.CompactSnapshot())
 			pushWorldSnapshotToPipe(pipeSrv, world)
+		case ipc.OpSelfShutdown:
+			log.Printf("[IPC] OpSelfShutdown received -> stopping daemon")
+			go func() {
+				time.Sleep(40 * time.Millisecond)
+				stop()
+			}()
 		case ipc.OpWorldSnapshot:
 			var snap pipeline.WorldSnapshot
 			if json.Unmarshal(f.Payload, &snap) == nil {
@@ -125,9 +152,24 @@ func main() {
 				}()
 			}
 		case ipc.OpPTTStart:
-			var tgt pipeline.WorldNPCInfo
-			if len(f.Payload) > 2 && json.Unmarshal(f.Payload, &tgt) == nil && (tgt.Handle != 0 || tgt.Signature != "") {
-				go orch.HandlePTTStart(&tgt)
+			var pttReq struct {
+				Mode      string                  `json:"mode"`
+				Target    *pipeline.WorldNPCInfo  `json:"target,omitempty"`
+				Listeners []pipeline.WorldNPCInfo `json:"listeners,omitempty"`
+				Handle    uint32                  `json:"handle"`
+				Signature string                  `json:"signature"`
+				Name      string                  `json:"name"`
+				Gender    string                  `json:"gender"`
+			}
+			if len(f.Payload) > 2 && json.Unmarshal(f.Payload, &pttReq) == nil {
+				if pttReq.Target != nil || pttReq.Mode != "" || len(pttReq.Listeners) > 0 {
+					go orch.HandlePTTStartWithMode(pttReq.Mode, pttReq.Target, pttReq.Listeners)
+				} else if pttReq.Handle != 0 || pttReq.Signature != "" {
+					tgt := pipeline.WorldNPCInfo{Handle: pttReq.Handle, Signature: pttReq.Signature, Name: pttReq.Name, Gender: pttReq.Gender}
+					go orch.HandlePTTStart(&tgt)
+				} else {
+					go orch.HandlePTTStart(nil)
+				}
 			} else {
 				go orch.HandlePTTStart(nil)
 			}
@@ -135,11 +177,20 @@ func main() {
 			go orch.HandlePTTStop()
 		case ipc.OpTextChat:
 			var msg struct {
-				Text  string `json:"text"`
-				NPCID string `json:"npc_id"`
+				Text      string                  `json:"text"`
+				NPCID     string                  `json:"npc_id"`
+				Mode      string                  `json:"mode"`
+				Listeners []pipeline.WorldNPCInfo `json:"listeners,omitempty"`
 			}
 			if json.Unmarshal(f.Payload, &msg) == nil {
-				go orch.HandleTextChat(msg.Text, msg.NPCID)
+				go orch.HandleTextChatWithMode(msg.Text, msg.NPCID, msg.Mode, msg.Listeners)
+			}
+		case ipc.OpVisionFrame:
+			var vf struct {
+				ImageB64 string `json:"image_b64"`
+			}
+			if json.Unmarshal(f.Payload, &vf) == nil && vf.ImageB64 != "" {
+				orch.SetVisionFrame(vf.ImageB64)
 			}
 		case ipc.OpCancelSpeech:
 			orch.CancelActive()
@@ -164,7 +215,7 @@ func main() {
 			webSrv.BroadcastWS("ipc_status", map[string]bool{"connected": connected})
 		}
 		if connected {
-			pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, keyPool.Snapshot())
+			pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, keyPool.CompactSnapshot())
 			pushWorldSnapshotToPipe(pipeSrv, world)
 		}
 	}
@@ -179,6 +230,7 @@ func main() {
 			pipeSrv.SendJSON(ipc.OpConfigPatch, 0, next)
 		},
 	)
+	webSrv.SetShutdownHook(stop)
 
 	orch.SetCallbacks(
 		func(st pipeline.HUDState) {
@@ -233,9 +285,6 @@ func main() {
 			"mood":          mood,
 		})
 	})
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	go func() {
 		if err := pipeSrv.Run(ctx); err != nil && ctx.Err() == nil {
@@ -317,6 +366,18 @@ func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *
 			pipeSrv.SendJSON(ipc.OpConfigPatch, 0, cfg)
 			webSrv.BroadcastWS("config", cfg)
 		}
+	case "toggle_vision":
+		var b struct {
+			Enabled bool `json:"enabled"`
+		}
+		if json.Unmarshal(raw, &b) == nil {
+			cfg := orch.Config()
+			cfg.VisionEnabled = b.Enabled
+			orch.UpdateConfig(cfg)
+			_ = store.SaveSetting("runtime_config", cfg)
+			pipeSrv.SendJSON(ipc.OpConfigPatch, 0, cfg)
+			webSrv.BroadcastWS("config", cfg)
+		}
 	case "set_npc_voice":
 		var b struct {
 			NPCID          string `json:"npc_id"`
@@ -364,7 +425,7 @@ func handleLuauCommand(cmd string, raw json.RawMessage, store *memory.Store, p *
 		}
 	case "refresh_health":
 		snap := p.Snapshot()
-		pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, snap)
+		pipeSrv.SendJSON(ipc.OpKeyHealthPush, 0, p.CompactSnapshot())
 		pushWorldSnapshotToPipe(pipeSrv, world)
 		webSrv.BroadcastWS("key_health", snap)
 	}

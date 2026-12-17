@@ -70,7 +70,7 @@ try {
         try { $s.CopyTo($fs) } finally { $fs.Dispose(); $s.Dispose() }
     }
     foreach ($entry in $z.Entries) {
-        if ($entry.FullName.StartsWith($ZipRoot + "scripts/lib/ui_kit") -and $entry.Name -ne "") {
+        if ($entry.FullName.StartsWith($ZipRoot + "scripts/lib/") -and $entry.Name -ne "") {
             $rel = $entry.FullName.Substring($ZipRoot.Length)
             $dst = Join-Path $CacheDir ($rel -replace '/', '\')
             $p = Split-Path -Parent $dst

@@ -6,6 +6,8 @@ export type SharedState = {
     lang: string,
     density: number,
     ambient_voice: boolean,
+    vision_enabled: boolean,
+    lock_target: any,
     hud_toggle_seq: number,
     open_tab_req: number,
     text_chat_seq: number,
@@ -36,6 +38,8 @@ local state: SharedState = if type(restored) == "table"
         lang = "pt-BR",
         density = 45,
         ambient_voice = true,
+        vision_enabled = true,
+        lock_target = nil,
         hud_toggle_seq = 0,
         open_tab_req = 0,
         text_chat_seq = 0,
@@ -58,6 +62,7 @@ local state: SharedState = if type(restored) == "table"
     }
 
 if state.ambient_voice == nil then state.ambient_voice = true end
+if state.vision_enabled == nil then state.vision_enabled = true end
 if state.hud_toggle_seq == nil then state.hud_toggle_seq = 0 end
 if state.open_tab_req == nil then state.open_tab_req = 0 end
 if state.text_chat_seq == nil then state.text_chat_seq = 0 end
@@ -91,6 +96,14 @@ function M.bind_events(on_phone_sync: ((kind: string, payload: any) -> ())?)
         if type(p.language) == "string" then state.lang = p.language end
         if type(p.city_life_density) == "number" then state.density = p.city_life_density end
         if type(p.ambient_voice_enabled) == "boolean" then state.ambient_voice = p.ambient_voice_enabled end
+        if type(p.vision_enabled) == "boolean" then state.vision_enabled = p.vision_enabled end
+    end))
+    table.insert(tokens, vise.events.on("leonida_alive:lock_target", function(p: any)
+        if type(p) == "table" and p.active == true then
+            state.lock_target = p
+        else
+            state.lock_target = nil
+        end
     end))
     table.insert(tokens, vise.events.on("leonida_alive:hud_state", function(p: any)
         if type(p) ~= "table" then return end

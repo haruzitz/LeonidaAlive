@@ -30,6 +30,7 @@ type RuntimeConfig struct {
 	MaxContextTokens    int           `json:"max_context_tokens"`  // 1200..4000
 	EnableLipSync       bool          `json:"enable_lipsync"`
 	EnableSpatial3D     bool          `json:"enable_spatial_3d"`
+	VisionEnabled       bool          `json:"vision_enabled"`
 	Keybinds            KeybindConfig `json:"keybinds"`
 }
 
@@ -47,6 +48,7 @@ func DefaultConfig() RuntimeConfig {
 		MaxContextTokens:    2200,
 		EnableLipSync:       true,
 		EnableSpatial3D:     true,
+		VisionEnabled:       true,
 		Keybinds: KeybindConfig{
 			PTTKey:       0x62, // VK_NUMPAD2 (Numpad 2)
 			HUDToggleKey: 0x63, // VK_NUMPAD3 (Numpad 3)

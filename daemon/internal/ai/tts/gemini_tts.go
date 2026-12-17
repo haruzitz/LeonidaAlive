@@ -18,7 +18,7 @@ type GeminiTTSClient struct {
 }
 
 func NewGeminiTTSClient() *GeminiTTSClient {
-	return &GeminiTTSClient{httpClient: &http.Client{Timeout: 25 * time.Second}}
+	return &GeminiTTSClient{httpClient: &http.Client{Timeout: 10 * time.Second}}
 }
 
 func (c *GeminiTTSClient) Synthesize(ctx context.Context, baseURL, apiKey, model string, req SynthRequest) ([]byte, error) {
@@ -44,11 +44,20 @@ func (c *GeminiTTSClient) Synthesize(ctx context.Context, baseURL, apiKey, model
 
 	var lastErr error
 	for _, m := range modelsToTry {
+		if ctx.Err() != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, ctx.Err()
+		}
 		pcm, err := c.synthesizeWithModel(ctx, nativeBase, apiKey, m, req)
 		if err == nil && len(pcm) > 0 {
 			return pcm, nil
 		}
 		lastErr = err
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
 		var pe *ProviderError
 		if errors.As(err, &pe) && (pe.StatusCode == 404 || pe.StatusCode == 400 || pe.StatusCode >= 500) {
 			continue

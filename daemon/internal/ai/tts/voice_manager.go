@@ -32,6 +32,9 @@ type VoiceManager struct {
 	piper        *PiperClient
 	edge         *EdgeNeuralClient
 
+	primaryTimeout time.Duration
+	edgeTimeout    time.Duration
+
 	diagMu       sync.RWMutex
 	lastProvider string
 	lastError    string
@@ -54,9 +57,26 @@ func NewVoiceManager(store *memory.Store, p *pool.Pool, dataDir string) *VoiceMa
 		eleven:       NewElevenLabsClient(),
 		inworld:      NewInworldClient(),
 		openaiCompat: NewOpenAICompatTTSClient(),
-		piper:        NewPiperClient(),
-		edge:         NewEdgeNeuralClient(),
+		piper:          NewPiperClient(),
+		edge:           NewEdgeNeuralClient(),
+		primaryTimeout: 10 * time.Second,
+		edgeTimeout:    6 * time.Second,
 	}
+}
+
+// SetTimeoutsForTest overrides TTS timeouts for deterministic unit testing.
+func (vm *VoiceManager) SetTimeoutsForTest(primary, edge time.Duration) {
+	if primary > 0 {
+		vm.primaryTimeout = primary
+	}
+	if edge > 0 {
+		vm.edgeTimeout = edge
+	}
+}
+
+// SetEdgeBaseURLForTest redirects EdgeNeuralClient WebSocket dials to a test server.
+func (vm *VoiceManager) SetEdgeBaseURLForTest(baseURL string) {
+	vm.edge.SetBaseURLForTest(baseURL)
 }
 
 func (vm *VoiceManager) CustomDir() string {
@@ -257,14 +277,26 @@ func (vm *VoiceManager) SynthesizeForVoice(ctx context.Context, vp memory.VoiceP
 	var errs []string
 
 	tryCand := func(cand pool.RouteCandidate, r SynthRequest) (SynthResult, bool) {
+		if ctx.Err() != nil {
+			return SynthResult{}, false
+		}
 		keyTag := cand.Provider.ID + "|" + cand.Model + "|" + strconv.FormatInt(cand.KeyID, 10)
 		if tried[keyTag] {
 			return SynthResult{}, false
 		}
 		tried[keyTag] = true
 
+		budget := vm.primaryTimeout
+		if cand.Provider.ID == "edge_tts" {
+			budget = vm.edgeTimeout
+		}
+		if budget <= 0 {
+			budget = 10 * time.Second
+		}
+		subCtx, cancel := context.WithTimeout(ctx, budget)
 		t0 := time.Now()
-		pcm, err := vm.invokeProvider(ctx, cand, r)
+		pcm, err := vm.invokeProvider(subCtx, cand, r)
+		cancel()
 		if err == nil && len(pcm) > 0 {
 			lat := time.Since(t0).Milliseconds()
 			vm.pool.ReportSuccess(cand.KeyID, lat)
@@ -278,7 +310,7 @@ func (vm *VoiceManager) SynthesizeForVoice(ctx context.Context, vp memory.VoiceP
 		return SynthResult{}, false
 	}
 
-	// 1. Try primary voice's provider across all its pool keys
+	// 1. Try primary voice's provider across all its pool keys (strict primaryTimeout)
 	for _, cand := range vm.pool.CandidatesForProvider(vp.Provider, "") {
 		if res, ok := tryCand(cand, req); ok {
 			return res, nil
@@ -286,8 +318,12 @@ func (vm *VoiceManager) SynthesizeForVoice(ctx context.Context, vp memory.VoiceP
 	}
 
 	// 2. Try configured tts_primary & tts_fallback role candidates with gender-matched voice IDs
+	edgeAttempted := false
 	for _, role := range []string{"tts_primary", "tts_fallback"} {
 		for _, cand := range vm.pool.CandidatesForRole(role) {
+			if cand.Provider.ID == "edge_tts" {
+				edgeAttempted = true
+			}
 			fbReq := req
 			vid, style := fallbackVoiceForProvider(cand.Provider.ID, vp.Gender)
 			if vid != "" {
@@ -299,6 +335,29 @@ func (vm *VoiceManager) SynthesizeForVoice(ctx context.Context, vp memory.VoiceP
 			if res, ok := tryCand(cand, fbReq); ok {
 				return res, nil
 			}
+		}
+	}
+
+	// 3. Guaranteed Edge Neural TTS fallback (6s timeout) even if DB role routing lacked edge_tts
+	if !edgeAttempted && ctx.Err() == nil {
+		if blocked, msg := vm.edge.IsBlocked(); !blocked {
+			vid, _ := fallbackVoiceForProvider("edge_tts", vp.Gender)
+			eReq := req
+			eReq.VoiceID = vid
+			eCtx, eCancel := context.WithTimeout(ctx, vm.edgeTimeout)
+			t0 := time.Now()
+			pcm, err := vm.edge.Synthesize(eCtx, eReq)
+			eCancel()
+			if err == nil && len(pcm) > 0 {
+				lat := time.Since(t0).Milliseconds()
+				vm.recordSuccess("edge_tts")
+				return SynthResult{PCM24kMono: pcm, ProviderID: "edge_tts", VoiceID: vid, LatencyMs: lat}, nil
+			}
+			if err != nil {
+				errs = append(errs, "edge_tts: "+trimDiagErr(err.Error()))
+			}
+		} else if msg != "" {
+			errs = append(errs, "edge_tts: "+trimDiagErr(msg))
 		}
 	}
 

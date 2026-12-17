@@ -20,15 +20,16 @@ import (
 
 const (
 	edgeTrustedToken = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
-	edgeWSSBase      = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+	edgeWSSBase      = "wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1"
+	edgeGECVersion   = "1-143.0.3650.75"
 )
 
 // EdgeNeuralClient connects directly to Microsoft's neural cloud TTS WebSocket (zero Windows SAPI).
-// Requests raw-24khz-16bit-mono-pcm so playback is immediate without MP3 decoding.
-// Tracks handshake rejections (e.g. HTTP 403 Sec-MS-GEC DRM enforcement) with a 3-minute circuit-breaker
-// so multi-sentence dialogue fails over in 0ms and surfaces exact diagnostics in /api/health and the HUD.
+// Uses audio-24khz-48kbitrate-mono-mp3 and decodes via pure-Go MP3 decoder to 24kHz mono PCM,
+// enforcing a strict 6s read/handshake budget and a 2-minute 403 circuit-breaker.
 type EdgeNeuralClient struct {
-	dialer *websocket.Dialer
+	dialer    *websocket.Dialer
+	wsBaseURL string
 
 	mu           sync.Mutex
 	blockedUntil time.Time
@@ -38,9 +39,18 @@ type EdgeNeuralClient struct {
 func NewEdgeNeuralClient() *EdgeNeuralClient {
 	return &EdgeNeuralClient{
 		dialer: &websocket.Dialer{
-			HandshakeTimeout: 6 * time.Second,
+			HandshakeTimeout: 5 * time.Second,
 		},
+		wsBaseURL: edgeWSSBase,
 	}
+}
+
+func (c *EdgeNeuralClient) SetBaseURLForTest(baseURL string) {
+	c.mu.Lock()
+	c.wsBaseURL = strings.TrimRight(baseURL, "/")
+	c.blockedUntil = time.Time{}
+	c.lastErr = ""
+	c.mu.Unlock()
 }
 
 func (c *EdgeNeuralClient) IsBlocked() (bool, string) {
@@ -57,18 +67,26 @@ func (c *EdgeNeuralClient) Synthesize(ctx context.Context, req SynthRequest) ([]
 		return nil, &ProviderError{StatusCode: http.StatusForbidden, Message: msg}
 	}
 
-	voice := req.VoiceID
-	if voice == "" {
+	c.mu.Lock()
+	baseURL := c.wsBaseURL
+	c.mu.Unlock()
+	if baseURL == "" {
+		baseURL = edgeWSSBase
+	}
+
+	voice := strings.TrimSpace(req.VoiceID)
+	if voice == "" || !strings.HasPrefix(voice, "pt-") && !strings.HasPrefix(voice, "en-") {
 		voice = "pt-BR-AntonioNeural"
 	}
 	connID := newHexUUID()
 	secGEC := generateSecMSGEC()
-	url := fmt.Sprintf("%s?TrustedClientToken=%s&Sec-MS-GEC=%s&Sec-MS-GEC-Version=1-143.0.3650.96&ConnectionId=%s",
-		edgeWSSBase, edgeTrustedToken, secGEC, connID)
+	url := fmt.Sprintf("%s?Ocp-Apim-Subscription-Key=%s&Sec-MS-GEC=%s&Sec-MS-GEC-Version=%s&ConnectionId=%s",
+		baseURL, edgeTrustedToken, secGEC, edgeGECVersion, connID)
 
 	hdr := http.Header{}
 	hdr.Set("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
 	hdr.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0")
+	hdr.Set("Cookie", "muid="+strings.ToUpper(newHexUUID())+";")
 
 	conn, resp, err := c.dialer.DialContext(ctx, url, hdr)
 	if err != nil {
@@ -86,12 +104,12 @@ func (c *EdgeNeuralClient) Synthesize(ctx context.Context, req SynthRequest) ([]
 		}
 		msg := fmt.Sprintf("Edge TTS falhou (%s)", detail)
 		if status > 0 {
-			msg = fmt.Sprintf("Edge TTS HTTP %d (%s) — configure chave Gemini/ElevenLabs/OpenAI", status, detail)
+			msg = fmt.Sprintf("Edge TTS HTTP %d (%s)", status, detail)
 		}
 		c.mu.Lock()
 		c.lastErr = msg
 		if status == http.StatusForbidden || status == http.StatusUnauthorized {
-			c.blockedUntil = time.Now().Add(3 * time.Minute)
+			c.blockedUntil = time.Now().Add(2 * time.Minute)
 		}
 		c.mu.Unlock()
 		return nil, &ProviderError{StatusCode: status, Message: msg}
@@ -106,7 +124,7 @@ func (c *EdgeNeuralClient) Synthesize(ctx context.Context, req SynthRequest) ([]
 	ts := time.Now().UTC().Format("Mon Jan 02 2006 15:04:05 GMT+0000 (Coordinated Universal Time)")
 	configMsg := fmt.Sprintf(
 		"X-Timestamp:%s\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n"+
-			`{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"raw-24khz-16bit-mono-pcm"}}}}`,
+			`{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`,
 		ts,
 	)
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(configMsg)); err != nil {
@@ -130,15 +148,26 @@ func (c *EdgeNeuralClient) Synthesize(ctx context.Context, req SynthRequest) ([]
 		return nil, err
 	}
 
-	var pcmOut bytes.Buffer
+	overallDeadline := time.Now().Add(6 * time.Second)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(overallDeadline) {
+		overallDeadline = dl
+	}
+
+	var audioOut bytes.Buffer
 	for {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		if time.Now().After(overallDeadline) {
+			if audioOut.Len() > 0 {
+				break
+			}
+			return nil, context.DeadlineExceeded
+		}
+		_ = conn.SetReadDeadline(overallDeadline)
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
-			if pcmOut.Len() > 0 {
+			if audioOut.Len() > 0 {
 				break
 			}
 			return nil, err
@@ -153,14 +182,21 @@ func (c *EdgeNeuralClient) Synthesize(ctx context.Context, req SynthRequest) ([]
 			hdrLen := int(data[0])<<8 | int(data[1])
 			start := 2 + hdrLen
 			if start < len(data) {
-				pcmOut.Write(data[start:])
+				audioOut.Write(data[start:])
 			}
 		}
 	}
-	if pcmOut.Len() == 0 {
+	rawBytes := audioOut.Bytes()
+	if len(rawBytes) == 0 {
 		return nil, errors.New("edge tts returned empty audio")
 	}
-	return pcmOut.Bytes(), nil
+	if IsLikelyMP3(rawBytes) {
+		return DecodeMP3ToPCM24kMono(rawBytes)
+	}
+	if len(rawBytes) >= 4 && string(rawBytes[:4]) == "RIFF" {
+		return ParseWAVToPCM24kMono(rawBytes)
+	}
+	return rawBytes, nil
 }
 
 func generateSecMSGEC() string {

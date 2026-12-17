@@ -568,6 +568,58 @@ func (p *Pool) Snapshot() map[string]any {
 	}
 }
 
+// CompactSnapshot returns a strictly < 8 KB payload for VISE Event Bus key health sync.
+func (p *Pool) CompactSnapshot() map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now().Unix()
+
+	keysOut := make([]map[string]any, 0, 12)
+	for _, list := range p.keys {
+		for _, k := range list {
+			if len(keysOut) >= 12 {
+				break
+			}
+			st := k.Status
+			cdLeft := int64(0)
+			if st == StatusCooldown && k.CooldownUntil > now {
+				cdLeft = k.CooldownUntil - now
+			} else if st == StatusCooldown && k.CooldownUntil <= now {
+				st = StatusHealthy
+			}
+			le := k.LastError
+			if len(le) > 60 {
+				le = le[:57] + "..."
+			}
+			keysOut = append(keysOut, map[string]any{
+				"provider_id":     k.ProviderID,
+				"label":           k.Label,
+				"masked_key":      k.MaskedKey,
+				"status":          st,
+				"cooldown_left_s": cdLeft,
+				"last_latency_ms": k.LastLatencyMs,
+				"success_count":   k.SuccessCount,
+				"error_count":     k.ErrorCount,
+				"last_error":      le,
+			})
+		}
+	}
+
+	routesOut := make([]map[string]string, 0, len(p.routes))
+	for _, r := range p.routes {
+		routesOut = append(routesOut, map[string]string{
+			"role":             r.Role,
+			"primary_provider": r.PrimaryProvider,
+			"primary_model":    r.PrimaryModel,
+		})
+	}
+
+	return map[string]any{
+		"keys":   keysOut,
+		"routes": routesOut,
+	}
+}
+
 // ParseRetryAfterSeconds extracts cooldown duration from Retry-After or x-ratelimit-reset headers.
 func parseRetryAfterSeconds(h http.Header) int64 {
 	if h == nil {

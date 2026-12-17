@@ -34,6 +34,7 @@ type Server struct {
 
 	ipcConnected func() bool
 	onConfigSave func(config.RuntimeConfig)
+	onShutdown   func()
 
 	wsMu     sync.Mutex
 	wsConns  map[*websocket.Conn]bool
@@ -93,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("/ws", s.handleWS)
 	mux.HandleFunc("/api/health", s.handleHealth)
+	mux.HandleFunc("/api/shutdown", s.handleShutdown)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/mics", s.handleMics)
 	mux.HandleFunc("/api/mic/test", s.handleMicTest)
@@ -144,6 +146,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) SetShutdownHook(fn func()) {
+	s.onShutdown = fn
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	connected := false
 	if s.ipcConnected != nil {
@@ -151,12 +157,26 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"status":        "ok",
-		"version":       "1.2.0",
+		"version":       "1.3.0",
 		"service":       "leonida-daemon",
 		"ipc_connected": connected,
 		"hud":           s.orch.CurrentHUD(),
 		"tts":           s.voiceMgr.StatusSnapshot(),
 	})
+}
+
+func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"shutting_down": true})
+	if s.onShutdown != nil {
+		go func() {
+			time.Sleep(40 * time.Millisecond)
+			s.onShutdown()
+		}()
+	}
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {

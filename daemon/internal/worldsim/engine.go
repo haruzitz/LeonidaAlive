@@ -367,6 +367,7 @@ func (e *Engine) runAmbientChatter(ctx context.Context) {
 
 	_ = e.store.UpdateNPCState(a.ID, "neutro", parsed.FalaA, zone)
 	_ = e.store.UpdateNPCState(b.ID, "neutro", parsed.FalaB, zone)
+	e.orch.RecordAmbientConversation(zone, a.Name, parsed.FalaA, b.Name, parsed.FalaB)
 
 	// Speak out loud in 3D spatial audio at P2 priority when both NPCs are physically nearby & ambient voice is enabled!
 	if !hasLivePair || !e.orch.Config().AmbientVoiceEnabled || e.orch.IsBusyForAmbient() {

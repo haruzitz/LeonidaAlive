@@ -89,6 +89,10 @@ ActionKind parse_action_kind(const std::string& s) {
     if (s == "flee" || s == "fugir") return ActionKind::Flee;
     if (s == "wave" || s == "acenar") return ActionKind::Wave;
     if (s == "talk_gesture" || s == "gesticular") return ActionKind::TalkGesture;
+    if (s == "call_police" || s == "ligar_policia") return ActionKind::CallPolice;
+    if (s == "dance" || s == "dancar") return ActionKind::Dance;
+    if (s == "take_photo" || s == "tirar_foto") return ActionKind::TakePhoto;
+    if (s == "hands_up" || s == "maos_ao_alto") return ActionKind::HandsUp;
     if (s == "cancel" || s == "dispensar") return ActionKind::Cancel;
     return ActionKind::None;
 }
@@ -110,6 +114,121 @@ void NpcActionExecutor::enqueue(uint32_t npc_short_id, const std::string& npc_si
     if (k == ActionKind::None) return;
     std::lock_guard<std::mutex> lk(mu_);
     queue_.push(QueuedAction{npc_short_id, target_short_id, npc_sig, k, mood});
+}
+
+void NpcActionExecutor::look_at_entity_safe(const WorldScanner& scanner, const EntityHandle16& ped, const EntityHandle16& target, int duration_ms) {
+    if (!scanner.does_entity_exist(ped) || !scanner.does_entity_exist(target)) return;
+    if (scanner.is_protected_ped(ped) || !fn_look_at_entity_) return;
+    // Verified 1.0.2.1 TASK::TASK_LOOK_AT_ENTITY(Entity, Entity, int, int, int, Any) = 8 slots
+    vise_native_ctx_v1 ctx{};
+    ctx.arg_count = 8;
+    ctx.args[0] = ped.lo;
+    ctx.args[1] = ped.hi;
+    ctx.args[2] = target.lo;
+    ctx.args[3] = target.hi;
+    ctx.args[4] = static_cast<uint64_t>(duration_ms);
+    ctx.args[5] = 0;
+    ctx.args[6] = 2;
+    ctx.args[7] = 0;
+    scanner.safe_invoke(fn_look_at_entity_, ctx, "TASK_LOOK_AT_ENTITY");
+}
+
+void NpcActionExecutor::engage_conversation(const WorldScanner& scanner, const WorldSample& world, const std::vector<uint32_t>& participant_short_ids) {
+    if (!host_ || !scanner.does_entity_exist(world.player_ped)) return;
+    const uint64_t t = now_ms();
+    std::lock_guard<std::mutex> lk(mu_);
+    for (uint32_t sid : participant_short_ids) {
+        if (sid == 0) continue;
+        EntityHandle16 ped = scanner.find_by_short_id(sid);
+        if (!scanner.does_entity_exist(ped) || scanner.is_protected_ped(ped)) continue;
+        // Skip NPCs inside vehicles or in active melee/combat so we don't eject drivers or freeze fights
+        bool in_veh = false;
+        for (const auto& n : world.nearby) {
+            if (n.handle.short_id() == sid) { in_veh = n.in_vehicle; break; }
+        }
+        if (in_veh) continue;
+
+        bool already = false;
+        for (auto& e : engaged_peds_) {
+            if (e.short_id == sid) {
+                e.handle = ped;
+                e.last_refresh_ms = t;
+                already = true;
+                break;
+            }
+        }
+        if (!already) {
+            engaged_peds_.push_back(EngagedPed{sid, ped, t});
+            if (fn_clear_tasks_) {
+                vise_native_ctx_v1 cl{};
+                cl.arg_count = 4;
+                cl.args[0] = ped.lo;
+                cl.args[1] = ped.hi;
+                cl.args[2] = 0;
+                cl.args[3] = 0;
+                scanner.safe_invoke(fn_clear_tasks_, cl, "CLEAR_PED_TASKS");
+            }
+        }
+        if (fn_stand_still_) {
+            vise_native_ctx_v1 st{};
+            st.arg_count = 3;
+            st.args[0] = ped.lo;
+            st.args[1] = ped.hi;
+            st.args[2] = 8000;
+            scanner.safe_invoke(fn_stand_still_, st, "TASK_STAND_STILL");
+        }
+        face_entity_safe(scanner, ped, world.player_ped, 3500);
+        look_at_entity_safe(scanner, ped, world.player_ped, 9000);
+    }
+}
+
+void NpcActionExecutor::release_conversation(const WorldScanner& scanner, const WorldSample& world, uint32_t short_id) {
+    std::vector<EngagedPed> to_release;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (short_id == 0) {
+            to_release.swap(engaged_peds_);
+        } else {
+            for (auto it = engaged_peds_.begin(); it != engaged_peds_.end();) {
+                if (it->short_id == short_id) {
+                    to_release.push_back(*it);
+                    it = engaged_peds_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
+    for (const auto& e : to_release) {
+        EntityHandle16 ped = e.handle;
+        if (!scanner.does_entity_exist(ped)) {
+            ped = scanner.find_by_short_id(e.short_id);
+        }
+        if (!scanner.does_entity_exist(ped) || scanner.is_protected_ped(ped)) continue;
+        if (fn_clear_look_at_) {
+            vise_native_ctx_v1 cl{};
+            cl.arg_count = 2;
+            cl.args[0] = ped.lo;
+            cl.args[1] = ped.hi;
+            scanner.safe_invoke(fn_clear_look_at_, cl, "TASK_CLEAR_LOOK_AT");
+        }
+        if (fn_wander_standard_) {
+            vise_native_ctx_v1 wn{};
+            wn.arg_count = 4;
+            wn.args[0] = ped.lo;
+            wn.args[1] = ped.hi;
+            wn.args[2] = pack_f32(10.0f);
+            wn.args[3] = 10;
+            scanner.safe_invoke(fn_wander_standard_, wn, "TASK_WANDER_STANDARD");
+        }
+        if (fn_no_longer_needed_) {
+            alignas(16) EntityHandle16 tmp = ped;
+            vise_native_ctx_v1 nl{};
+            nl.arg_count = 1;
+            nl.args[0] = reinterpret_cast<uint64_t>(&tmp);
+            scanner.safe_invoke(fn_no_longer_needed_, nl, "SET_PED_AS_NO_LONGER_NEEDED");
+        }
+    }
 }
 
 void NpcActionExecutor::face_entity_safe(const WorldScanner& scanner, const EntityHandle16& ped, const EntityHandle16& target, int duration_ms) {
@@ -213,6 +332,38 @@ void NpcActionExecutor::tick(const WorldScanner& scanner, const WorldSample& wor
                 }
                 pending_anim_ = {};
             }
+        }
+    }
+
+    // 0b. Keep engaged conversation peds smoothly facing/looking at player (refresh every 2.2s, auto-release > 12m)
+    {
+        std::vector<uint32_t> auto_release_ids;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            for (auto& e : engaged_peds_) {
+                if (!scanner.does_entity_exist(e.handle)) {
+                    auto_release_ids.push_back(e.short_id);
+                    continue;
+                }
+                audio::Vec3 ppos{};
+                if (scanner.get_entity_coords(e.handle, ppos) && scanner.does_entity_exist(world.player_ped)) {
+                    float dx = ppos.x - world.player_pos.x;
+                    float dy = ppos.y - world.player_pos.y;
+                    float dz = ppos.z - world.player_pos.z;
+                    if (dx * dx + dy * dy + dz * dz > 144.0f) { // > 12m
+                        auto_release_ids.push_back(e.short_id);
+                        continue;
+                    }
+                }
+                if (t - e.last_refresh_ms >= 2200) {
+                    e.last_refresh_ms = t;
+                    face_entity_safe(scanner, e.handle, world.player_ped, 2600);
+                    look_at_entity_safe(scanner, e.handle, world.player_ped, 4000);
+                }
+            }
+        }
+        for (uint32_t rid : auto_release_ids) {
+            release_conversation(scanner, world, rid);
         }
     }
 
@@ -502,6 +653,23 @@ void NpcActionExecutor::tick(const WorldScanner& scanner, const WorldSample& wor
             break;
 
         case ActionKind::Attack:
+            if (fn_combat_ability_) {
+                vise_native_ctx_v1 ca{};
+                ca.arg_count = 3;
+                ca.args[0] = ped.lo;
+                ca.args[1] = ped.hi;
+                ca.args[2] = 2;
+                scanner.safe_invoke(fn_combat_ability_, ca, "SET_PED_COMBAT_ABILITY");
+            }
+            if (fn_combat_attrs_) {
+                vise_native_ctx_v1 ct{};
+                ct.arg_count = 4;
+                ct.args[0] = ped.lo;
+                ct.args[1] = ped.hi;
+                ct.args[2] = 46;
+                ct.args[3] = 1;
+                scanner.safe_invoke(fn_combat_attrs_, ct, "SET_PED_COMBAT_ATTRIBUTES");
+            }
             if (fn_combat_ped_) {
                 vise_native_ctx_v1 ctx{};
                 ctx.arg_count = 8;
@@ -514,6 +682,78 @@ void NpcActionExecutor::tick(const WorldScanner& scanner, const WorldSample& wor
                 ctx.args[6] = 0;
                 ctx.args[7] = 0;
                 scanner.safe_invoke(fn_combat_ped_, ctx, "TASK_COMBAT_PED");
+            }
+            break;
+
+        case ActionKind::CallPolice:
+            if (fn_start_scenario_) {
+                vise_native_ctx_v1 sc{};
+                sc.arg_count = 8;
+                sc.args[0] = ped.lo;
+                sc.args[1] = ped.hi;
+                sc.args[2] = 0x924F0761u; // Stand Cellphone (MIT anims.tsv)
+                sc.args[3] = static_cast<uint64_t>(-1);
+                sc.args[4] = 1;
+                sc.args[5] = 0;
+                sc.args[6] = pack_f32(-1.0f);
+                sc.args[7] = 0;
+                scanner.safe_invoke(fn_start_scenario_, sc, "TASK_START_SCENARIO_IN_PLACE_HASH");
+            }
+            if (fn_raise_wanted_) {
+                vise_native_ctx_v1 wc{};
+                wc.arg_count = 3;
+                wc.args[0] = world.player_ped.lo;
+                wc.args[1] = world.player_ped.hi;
+                wc.args[2] = 1;
+                scanner.safe_invoke(fn_raise_wanted_, wc, "VI_RAISE_PLAYER_WANTED_LEVEL");
+            }
+            break;
+
+        case ActionKind::Dance:
+            if (fn_start_scenario_) {
+                vise_native_ctx_v1 sc{};
+                sc.arg_count = 8;
+                sc.args[0] = ped.lo;
+                sc.args[1] = ped.hi;
+                sc.args[2] = ((t % 2) == 0) ? 0x2D4B22B4u : 0x562CB17Du; // Hiphop/Latin Dance (MIT anims.tsv)
+                sc.args[3] = static_cast<uint64_t>(-1);
+                sc.args[4] = 1;
+                sc.args[5] = 0;
+                sc.args[6] = pack_f32(-1.0f);
+                sc.args[7] = 0;
+                scanner.safe_invoke(fn_start_scenario_, sc, "TASK_START_SCENARIO_IN_PLACE_HASH");
+            }
+            break;
+
+        case ActionKind::TakePhoto:
+            face_entity_safe(scanner, ped, world.player_ped, 3500);
+            if (fn_start_scenario_) {
+                vise_native_ctx_v1 sc{};
+                sc.arg_count = 8;
+                sc.args[0] = ped.lo;
+                sc.args[1] = ped.hi;
+                sc.args[2] = 0xF7356024u; // Stand Cellphone Camera (MIT anims.tsv)
+                sc.args[3] = static_cast<uint64_t>(-1);
+                sc.args[4] = 1;
+                sc.args[5] = 0;
+                sc.args[6] = pack_f32(-1.0f);
+                sc.args[7] = 0;
+                scanner.safe_invoke(fn_start_scenario_, sc, "TASK_START_SCENARIO_IN_PLACE_HASH");
+            }
+            break;
+
+        case ActionKind::HandsUp:
+            if (fn_hands_up_) {
+                vise_native_ctx_v1 hc{};
+                hc.arg_count = 7;
+                hc.args[0] = ped.lo;
+                hc.args[1] = ped.hi;
+                hc.args[2] = 20000;
+                hc.args[3] = world.player_ped.lo;
+                hc.args[4] = world.player_ped.hi;
+                hc.args[5] = static_cast<uint64_t>(-1);
+                hc.args[6] = 0;
+                scanner.safe_invoke(fn_hands_up_, hc, "TASK_HANDS_UP");
             }
             break;
 

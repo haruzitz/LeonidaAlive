@@ -1,5 +1,7 @@
 #include "world_scanner.h"
 #include "../include/json_min.h"
+#include "scenarios_table.inc"
+#include "weapons_table.inc"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -88,6 +90,9 @@ std::string translate_ped_role_ptbr(const char* role, bool female) {
 }
 
 float compute_target_score(const ScannedNPC& n, uint32_t sticky_short_id) {
+    if (n.is_locked_on) {
+        return -1200.0f + n.distance * 0.01f;
+    }
     if (n.is_aimed) {
         return -1000.0f + n.distance * 0.01f;
     }
@@ -260,6 +265,54 @@ std::string resolve_leonida_zone(float x, float y) {
         }
     }
     return best;
+}
+
+std::string identify_protagonist_name(uint64_t model_hash) {
+    if (model_hash == 0xC2EF4E3028B7EF11ull || model_hash == 0x6B13B6B43F959856ull) return "Jason";
+    if (model_hash == 0x0D55AC9A19F4487Aull || model_hash == 0xFBF1DAE41545B75Dull) return "Lucia";
+    return "Protagonista";
+}
+
+std::string lookup_scenario_ptbr(uint32_t scenario_hash) {
+    if (scenario_hash == 0) return "";
+    size_t lo = 0;
+    size_t hi = sizeof(kScenariosTable) / sizeof(kScenariosTable[0]);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (kScenariosTable[mid].hash < scenario_hash) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < sizeof(kScenariosTable) / sizeof(kScenariosTable[0]) && kScenariosTable[lo].hash == scenario_hash) {
+        return kScenariosTable[lo].name;
+    }
+    return "";
+}
+
+std::string lookup_weapon_name(uint32_t weapon_hash) {
+    if (weapon_hash == 0 || weapon_hash == joaat32("WEAPON_UNARMED")) return "Desarmado";
+    size_t lo = 0;
+    size_t hi = sizeof(kWeaponsTable) / sizeof(kWeaponsTable[0]);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (kWeaponsTable[mid].hash < weapon_hash) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < sizeof(kWeaponsTable) / sizeof(kWeaponsTable[0]) && kWeaponsTable[lo].hash == weapon_hash) {
+        return kWeaponsTable[lo].name;
+    }
+    return "Armado";
+}
+
+std::vector<int> collect_group_listener_indices(const std::vector<ScannedNPC>& nearby, float max_dist_m, float min_cone, int max_count) {
+    std::vector<int> out;
+    for (int i = 0; i < static_cast<int>(nearby.size()); ++i) {
+        const auto& n = nearby[i];
+        if (n.distance <= max_dist_m && (n.cone_dot >= min_cone || n.is_aimed || n.is_locked_on || n.distance <= 3.0f)) {
+            out.push_back(i);
+            if (static_cast<int>(out.size()) >= max_count) break;
+        }
+    }
+    return out;
 }
 
 std::string build_stable_npc_signature(uint64_t model_hash, const std::string& gender, const EntityHandle16& handle) {
@@ -648,6 +701,113 @@ WorldSample WorldScanner::sample(uint32_t sticky_target_short_id) {
     if (!get_entity_coords(s.player_ped, s.player_pos)) return s;
     s.zone = resolve_leonida_zone(s.player_pos.x, s.player_pos.y);
 
+    // Pause / Cutscene / Loading / Fade / Mobile Phone gating (prevents stale HUD overlap)
+    bool timer_frozen = false;
+    if (fn_game_timer_) {
+        vise_native_ctx_v1 tc{};
+        if (safe_invoke(fn_game_timer_, tc, "GET_GAME_TIMER") && tc.return_count >= 1) {
+            uint32_t gt = static_cast<uint32_t>(tc.returns[0]);
+            if (gt == last_game_timer_) ++timer_still_ticks_;
+            else timer_still_ticks_ = 0;
+            last_game_timer_ = gt;
+            timer_frozen = (timer_still_ticks_ >= 3);
+        }
+    }
+    auto bool0 = [&](uint64_t fn, const char* dbg) -> bool {
+        if (!fn) return false;
+        vise_native_ctx_v1 c{};
+        return safe_invoke(fn, c, dbg) && c.return_count >= 1 && c.returns[0] != 0;
+    };
+    const bool pause_flags = bool0(fn_pause_flags_, "_GET_PAUSE_STATE_FLAGS");
+    const bool loading_act = bool0(fn_loading_screen_, "GET_IS_LOADING_SCREEN_ACTIVE");
+    const bool cutscene_act = bool0(fn_cutscene_playing_, "_IS_CUTSCENE_PLAYING");
+    const bool faded_out = bool0(fn_screen_faded_out_, "IS_SCREEN_FADED_OUT") || bool0(fn_screen_fading_out_, "IS_SCREEN_FADING_OUT");
+    s.ui_blocked = timer_frozen || pause_flags || loading_act || cutscene_act || faded_out;
+
+    if (fn_phone_active_) {
+        vise_native_ctx_v1 c{};
+        c.arg_count = 2;
+        c.args[0] = s.player_ped.lo;
+        c.args[1] = s.player_ped.hi;
+        if (safe_invoke(fn_phone_active_, c, "_IS_PED_MOBILE_PHONE_ACTIVE") && c.return_count >= 1 && c.returns[0] != 0) {
+            s.phone_open = true;
+        }
+    }
+    if (!s.phone_open && fn_phone_task_) {
+        vise_native_ctx_v1 c{};
+        c.arg_count = 3;
+        c.args[0] = s.player_ped.lo;
+        c.args[1] = s.player_ped.hi;
+        c.args[2] = 0;
+        if (safe_invoke(fn_phone_task_, c, "IS_PED_RUNNING_MOBILE_PHONE_TASK") && c.return_count >= 1 && c.returns[0] != 0) {
+            s.phone_open = true;
+        }
+    }
+
+    // Player "Eyes" telemetry: protagonist, speed, interior, weapon, combat state
+    if (fn_entity_model_) {
+        vise_native_ctx_v1 pc{};
+        pc.arg_count = 2;
+        pc.args[0] = s.player_ped.lo;
+        pc.args[1] = s.player_ped.hi;
+        if (safe_invoke(fn_entity_model_, pc, "GET_ENTITY_MODEL_PLAYER") && pc.return_count >= 1) {
+            s.protagonist = identify_protagonist_name(pc.returns[0]);
+        }
+    }
+    if (fn_entity_speed_) {
+        vise_native_ctx_v1 sc{};
+        sc.arg_count = 2;
+        sc.args[0] = s.player_ped.lo;
+        sc.args[1] = s.player_ped.hi;
+        if (safe_invoke(fn_entity_speed_, sc, "GET_ENTITY_SPEED") && sc.return_count >= 1) {
+            float sp = 0.0f;
+            std::memcpy(&sp, &sc.returns[0], 4);
+            if (std::isfinite(sp) && sp >= 0.0f && sp < 200.0f) s.player_speed = sp;
+        }
+    }
+    if (fn_interior_from_ent_) {
+        vise_native_ctx_v1 ic{};
+        ic.arg_count = 2;
+        ic.args[0] = s.player_ped.lo;
+        ic.args[1] = s.player_ped.hi;
+        if (safe_invoke(fn_interior_from_ent_, ic, "GET_INTERIOR_FROM_ENTITY") && ic.return_count >= 1) {
+            s.indoors = (static_cast<int32_t>(ic.returns[0]) != 0);
+        }
+    }
+    if (fn_is_ped_armed_) {
+        vise_native_ctx_v1 ac{};
+        ac.arg_count = 3;
+        ac.args[0] = s.player_ped.lo;
+        ac.args[1] = s.player_ped.hi;
+        ac.args[2] = 6;
+        if (safe_invoke(fn_is_ped_armed_, ac, "IS_PED_ARMED") && ac.return_count >= 1 && ac.returns[0] != 0) {
+            if (fn_selected_weapon_) {
+                vise_native_ctx_v1 wc{};
+                wc.arg_count = 2;
+                wc.args[0] = s.player_ped.lo;
+                wc.args[1] = s.player_ped.hi;
+                if (safe_invoke(fn_selected_weapon_, wc, "GET_SELECTED_PED_WEAPON") && wc.return_count >= 1) {
+                    s.player_weapon = lookup_weapon_name(static_cast<uint32_t>(wc.returns[0]));
+                } else {
+                    s.player_weapon = "Armado";
+                }
+            } else {
+                s.player_weapon = "Armado";
+            }
+        }
+    }
+    if (fn_is_ped_combat_) {
+        vise_native_ctx_v1 cc{};
+        cc.arg_count = 4;
+        cc.args[0] = s.player_ped.lo;
+        cc.args[1] = s.player_ped.hi;
+        cc.args[2] = 0;
+        cc.args[3] = 0;
+        if (safe_invoke(fn_is_ped_combat_, cc, "IS_PED_IN_COMBAT") && cc.return_count >= 1) {
+            s.player_in_combat = (cc.returns[0] != 0);
+        }
+    }
+
     // Real GTA VI 1.0.2.1 weather + rain level lookup (LeonidaVoices world.inc pattern)
     float rain = -1.0f;
     if (fn_rain_level_) {
@@ -760,6 +920,7 @@ WorldSample WorldScanner::sample(uint32_t sticky_target_short_id) {
     }
 
     EntityHandle16 aimed{};
+    EntityHandle16 locked{};
     int player_idx = 0;
     bool have_pidx = false;
     if (fn_player_index_) {
@@ -778,6 +939,38 @@ WorldSample WorldScanner::sample(uint32_t sticky_target_short_id) {
         if (safe_invoke(fn_aimed_entity_, ctx, "GET_ENTITY_PLAYER_IS_FREE_AIMING_AT") && ctx.return_count >= 1 && ctx.returns[0] != 0) {
             EntityHandle16 cand{out_ent[0], out_ent[1]};
             if (does_entity_exist(cand)) aimed = cand;
+        }
+    }
+    // Mouse2 lock-on / native prompt focus detection
+    if (fn_prompt_target_) {
+        vise_native_ctx_v1 ctx{};
+        if (safe_invoke(fn_prompt_target_, ctx, "_GET_PROMPT_TARGET_ENTITY") && ctx.return_count >= 2) {
+            EntityHandle16 cand{ctx.returns[0], ctx.returns[1]};
+            if (does_entity_exist(cand)) locked = cand;
+        }
+    }
+    if (!locked.valid() && have_pidx && fn_target_entity_) {
+        alignas(16) uint64_t out_ent[4]{};
+        vise_native_ctx_v1 ctx{};
+        ctx.arg_count = 2;
+        ctx.args[0] = static_cast<uint64_t>(player_idx);
+        ctx.args[1] = reinterpret_cast<uint64_t>(out_ent);
+        if (safe_invoke(fn_target_entity_, ctx, "GET_PLAYER_TARGET_ENTITY") && ctx.return_count >= 1 && ctx.returns[0] != 0) {
+            EntityHandle16 cand{out_ent[0], out_ent[1]};
+            if (does_entity_exist(cand)) locked = cand;
+        }
+    }
+    if (!locked.valid() && have_pidx && fn_interact_target_) {
+        alignas(16) uint64_t out_ent[4]{};
+        vise_native_ctx_v1 ctx{};
+        ctx.arg_count = 4;
+        ctx.args[0] = static_cast<uint64_t>(player_idx);
+        ctx.args[1] = reinterpret_cast<uint64_t>(out_ent);
+        ctx.args[2] = 0;
+        ctx.args[3] = 0;
+        if (safe_invoke(fn_interact_target_, ctx, "GET_PLAYER_INTERACTION_TARGET_ENTITY") && ctx.return_count >= 1 && ctx.returns[0] != 0) {
+            EntityHandle16 cand{out_ent[0], out_ent[1]};
+            if (does_entity_exist(cand)) locked = cand;
         }
     }
 
@@ -825,7 +1018,8 @@ WorldSample WorldScanner::sample(uint32_t sticky_target_short_id) {
         ScannedNPC npc;
         npc.handle = h;
         npc.model_hash = model_h;
-        npc.is_aimed = is_aim || (aimed.valid() && h == aimed);
+        npc.is_locked_on = (locked.valid() && h == locked);
+        npc.is_aimed = is_aim || npc.is_locked_on || (aimed.valid() && h == aimed);
         if (!npc.is_aimed && have_pidx && fn_is_aiming_at_) {
             vise_native_ctx_v1 ac{};
             ac.arg_count = 3;
@@ -886,10 +1080,32 @@ WorldSample WorldScanner::sample(uint32_t sticky_target_short_id) {
 
         npc.signature = build_stable_npc_signature(npc.model_hash, npc.gender, npc.handle);
         npc.display_name = resolve_name(npc.signature, npc.gender);
+
+        if (npc.in_vehicle) {
+            npc.activity = "Em um veículo";
+        } else if (fn_using_scenario_ && fn_scenario_type_) {
+            vise_native_ctx_v1 uc{};
+            uc.arg_count = 3; // PED::IS_PED_USING_ANY_SCENARIO(Entity, BOOL) -> 3 slots
+            uc.args[0] = h.lo;
+            uc.args[1] = h.hi;
+            uc.args[2] = 0;
+            if (safe_invoke(fn_using_scenario_, uc, "IS_PED_USING_ANY_SCENARIO") && uc.return_count >= 1 && uc.returns[0] != 0) {
+                vise_native_ctx_v1 st{};
+                st.arg_count = 2;
+                st.args[0] = h.lo;
+                st.args[1] = h.hi;
+                if (safe_invoke(fn_scenario_type_, st, "GET_SCENARIO_POINT_TYPE_PED_IS_USING") && st.return_count >= 1) {
+                    npc.activity = lookup_scenario_ptbr(static_cast<uint32_t>(st.returns[0]));
+                }
+            }
+        }
         s.nearby.push_back(std::move(npc));
     };
 
-    if (aimed.valid()) {
+    if (locked.valid()) {
+        inspect_ped(locked, true);
+    }
+    if (aimed.valid() && aimed != locked) {
         inspect_ped(aimed, true);
     }
 
@@ -974,20 +1190,22 @@ WorldSample WorldScanner::sample(uint32_t sticky_target_short_id) {
 
 std::string WorldScanner::build_snapshot_json(const WorldSample& s) const {
     auto npc_json = [](const ScannedNPC& n) {
-        char buf[768];
+        char buf[896];
         std::snprintf(buf, sizeof(buf),
-            R"({"handle":%u,"signature":"%s","name":"%s","gender":"%s","age_bracket":"%s","occupation":"%s","distance":%.2f,"cone_dot":%.2f,"x":%.2f,"y":%.2f,"z":%.2f,"in_vehicle":%s,"is_aimed":%s})",
+            R"({"handle":%u,"signature":"%s","name":"%s","gender":"%s","age_bracket":"%s","occupation":"%s","activity":"%s","distance":%.2f,"cone_dot":%.2f,"x":%.2f,"y":%.2f,"z":%.2f,"in_vehicle":%s,"is_aimed":%s,"is_locked_on":%s})",
             n.handle.short_id(),
             n.signature.c_str(),
             json::escape(n.display_name).c_str(),
             n.gender.c_str(),
             n.age_bracket.c_str(),
             json::escape(n.role_ptbr).c_str(),
+            json::escape(n.activity).c_str(),
             n.distance,
             n.cone_dot,
             n.pos.x, n.pos.y, n.pos.z,
             n.in_vehicle ? "true" : "false",
-            n.is_aimed ? "true" : "false");
+            n.is_aimed ? "true" : "false",
+            n.is_locked_on ? "true" : "false");
         return std::string(buf);
     };
 
@@ -995,10 +1213,14 @@ std::string WorldScanner::build_snapshot_json(const WorldSample& s) const {
     out += "\"zone\":\"" + json::escape(s.zone) + "\",";
     out += "\"weather\":\"" + json::escape(s.weather) + "\",";
     out += "\"game_time\":\"" + json::escape(s.game_time) + "\",";
+    out += "\"protagonist\":\"" + json::escape(s.protagonist) + "\",";
+    out += "\"player_weapon\":\"" + json::escape(s.player_weapon) + "\",";
+    out += "\"indoors\":" + std::string(s.indoors ? "true" : "false") + ",";
+    out += "\"player_in_combat\":" + std::string((s.player_in_combat || s.player_shooting || s.player_melee) ? "true" : "false") + ",";
     out += "\"wanted_level\":" + std::to_string(s.wanted_level) + ",";
-    char pbuf[128];
-    std::snprintf(pbuf, sizeof(pbuf), "\"player_x\":%.2f,\"player_y\":%.2f,\"player_z\":%.2f,",
-        s.player_pos.x, s.player_pos.y, s.player_pos.z);
+    char pbuf[160];
+    std::snprintf(pbuf, sizeof(pbuf), "\"player_speed\":%.2f,\"player_x\":%.2f,\"player_y\":%.2f,\"player_z\":%.2f,",
+        s.player_speed, s.player_pos.x, s.player_pos.y, s.player_pos.z);
     out += pbuf;
     if (s.target_index >= 0 && s.target_index < static_cast<int>(s.nearby.size())) {
         out += "\"target_npc\":" + npc_json(s.nearby[s.target_index]) + ",";

@@ -7,6 +7,7 @@
 namespace leonida::ipc {
 
 constexpr const char* kPipeName = R"(\\.\pipe\LeonidaAliveIPC)";
+constexpr const char* kModVersion = "1.3.0";
 constexpr uint32_t kFrameHeaderSize = 9;
 constexpr uint32_t kAudioHeaderSize = 20;
 constexpr uint32_t kMaxFramePayload = 4u * 1024u * 1024u;
@@ -15,6 +16,7 @@ enum Opcode : uint8_t {
     OP_HELLO_ASI       = 0x01,
     OP_HELLO_DAEMON    = 0x02,
     OP_HEARTBEAT       = 0x03,
+    OP_SELF_SHUTDOWN   = 0x04,
     OP_WORLD_SNAPSHOT  = 0x10,
     OP_WORLD_EVENT     = 0x11,
     OP_PTT_START       = 0x12,
@@ -23,6 +25,7 @@ enum Opcode : uint8_t {
     OP_CANCEL_SPEECH   = 0x15,
     OP_CONFIG_PATCH    = 0x16,
     OP_UI_COMMAND      = 0x17,
+    OP_VISION_FRAME    = 0x18,
     OP_HUD_STATE_PUSH  = 0x20,
     OP_STT_RESULT      = 0x21,
     OP_NPC_ACTION_CMD  = 0x22,
